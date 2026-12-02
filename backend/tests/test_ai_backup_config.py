@@ -39,7 +39,7 @@ def test_groq_is_the_backup_when_the_llama_key_is_a_template():
 
 def test_a_real_llama_key_wins_over_groq():
     s = settings(LLAMA_API_KEY="real-key-value-123", GROQ_API_KEY="gsk_testtesttesttest")
-    assert s["provider"] == "llama" and s["set"] and "groq" not in s["url"]
+    assert s["provider"] == "llama" and s["set"] and s["model"] != "openai/gpt-oss-120b"   # the Groq key does not replace it
 
 
 def test_no_key_at_all_means_no_backup():

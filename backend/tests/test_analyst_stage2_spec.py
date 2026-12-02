@@ -23,7 +23,7 @@ from app.analyst import scope
 from app.analyst import intent, nl_planner, orchestrator, scope, semantics
 from app.analyst.data import load_table
 
-from test_analyst_stage1_guards import TODAY, _creators, _orders, _shifts, _tickets  # noqa: F401 - same seeded data
+from test_analyst_stage1_guards import TODAY, _creators, _orders, _shifts, _tickets, pinned_clock  # noqa: F401 - same seeded data
 
 
 @pytest.fixture(autouse=True)

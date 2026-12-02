@@ -19,13 +19,13 @@ from typing import Any
 
 import time
 
-from openai import BadRequestError, OpenAI, RateLimitError
+import logging
 
-from app import config, runtime
+from openai import BadRequestError, OpenAI
 
-logger = logging.getLogger(__name__)
+from app import config, llm_gateway, runtime
 
-_SCHEMA_RETRIES = 2          # further tries when the server refuses a tool call that does not match its schema
+log = logging.getLogger(__name__)
 _client: OpenAI | None = None
 
 
@@ -36,9 +36,10 @@ def get_client() -> OpenAI:
             raise RuntimeError(
                 "LLAMA_API_KEY is not set. Copy .env.example to .env and add your key."
             )
-        # the SDK retries 429, 5xx and connection errors itself, waiting longer each time and honouring Retry-After
+        # A bounded timeout (the SDK default is 10 minutes) and no SDK-level retries: retries and fallback are the
+        # gateway's (app/llm_gateway.py), so one step never makes hidden duplicate calls past its deadline.
         _client = OpenAI(api_key=config.LLAMA_API_KEY, base_url=config.LLAMA_BASE_URL,
-                         timeout=config.LLM_REQUEST_TIMEOUT_SECONDS, max_retries=config.LLAMA_RETRIES)
+                         timeout=config.LLAMA_REQUEST_TIMEOUT_SECONDS, max_retries=0)
     return _client
 
 
@@ -130,72 +131,83 @@ def call_tool(
                               int((time.monotonic() - started) * 1000))
         return dict(out)
     client = get_client()
+    per_call = llm_gateway.current_attempt_timeout()
+    if per_call:
+        client = client.with_options(timeout=per_call)
+    tools = [{"type": "function", "function": {"name": tool_name, "description": tool_description,
+                                               "parameters": _allow_absent(tool_schema)}}]
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_content}]
-    limited = 0
-    if config.BACKUP_PROVIDER == "groq":
-        max_tokens = min(max_tokens, 2048)       # the allowance counts the tokens a reply may use, not only those it uses
-    for attempt in range(_SCHEMA_RETRIES + 1):
+    forced = {"type": "function", "function": {"name": tool_name}}
+    # Groq answers HTTP 400 to a forced tool_choice when the model's first attempt is not valid JSON for
+    # the schema (tool_use_failed). Retrying with the looser "required" and a larger budget usually works.
+    attempts = [(forced, max_tokens), ("required", max_tokens + 2048), ("required", max_tokens + 4096)]
+    response = None
+    last_error: Exception | None = None
+    for i, (choice, budget) in enumerate(attempts):
+        if i and time.monotonic() - started + config.LLM_MIN_ATTEMPT_SECONDS > (per_call or float("inf")):
+            break                                   # no time left in this attempt's budget for a looser retry
         try:
             response = client.chat.completions.create(
-                model=config.LLAMA_MODEL,
-                max_tokens=max_tokens,
-                messages=messages,
-                tools=[
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": tool_name,
-                            "description": tool_description,
-                            "parameters": _allow_absent(tool_schema),
-                        },
-                    }
-                ],
-                tool_choice={"type": "function", "function": {"name": tool_name}},
+                model=config.LLAMA_MODEL, max_tokens=budget, messages=messages, tools=tools, tool_choice=choice,
             )
             break
-        except RateLimitError as e:
-            # a per-minute allowance (Groq's is a few thousand tokens a minute): it refills within seconds, so wait for
-            # the time the provider names, as long as that is short, rather than give the whole step up
-            wait = _wait_seconds(e)
-            if limited >= _RATE_RETRIES or wait is None:
-                headers = getattr(getattr(e, "response", None), "headers", None) or {}
-                kind = re.search(r"on ([a-z ]+ \(\w+\))", str(e))
-                logger.warning("provider_event provider=llama tool=%s rate limit not waited for: limit=%s retry_after=%s "
-                               "reset_tokens=%s retries_used=%d", tool_name, kind.group(1) if kind else "unknown",
-                               headers.get("retry-after"), headers.get("x-ratelimit-reset-tokens"), limited)
-                raise
-            limited += 1
-            runtime.checkpoint(about_to="llm")
-            logger.warning("provider_event provider=llama tool=%s kind=rate_limited category=rate_limited status=429 "
-                           "attempt=%d/%d action=retry wait_s=%.0f model=%s", tool_name, limited, _RATE_RETRIES + 1, wait,
-                           config.LLAMA_MODEL)
-            time.sleep(wait)
-        except BadRequestError as e:
+        except BadRequestError as exc:
+            last_error = exc
+            log.warning("llama 400 on %s: %s", tool_name, str(exc)[:400])
+            refused = _refused_call(exc)
+            if refused is None:
+                break                               # any other bad request would be refused again: not repeated
             # A model that wrote its call wrongly usually writes it correctly when told what was wrong.
-            refused = _refused_call(e)
-            if refused is None or attempt == _SCHEMA_RETRIES:
-                raise
-            runtime.checkpoint(about_to="llm")
-            logger.warning("provider_event provider=llama tool=%s kind=malformed_output category=schema_mismatch status=400 "
-                           "attempt=%d/%d action=retry", tool_name, attempt + 1, _SCHEMA_RETRIES + 1)
             messages = messages[:2] + [{"role": "user", "content": "Your previous call was refused: " + refused +
                                         " Call the tool again, using exactly the field names and types in its schema."}]
+    if response is None:
+        raise last_error  # type: ignore[misc]
 
     usage = getattr(response, "usage", None)
     tokens_in = getattr(usage, "prompt_tokens", None)
     tokens_out = getattr(usage, "completion_tokens", None)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     message = response.choices[0].message
+    problem = f"Llama did not return the expected '{tool_name}' tool call"
     for call in message.tool_calls or []:
         if call.function.name == tool_name:
-            args = _drop_absent(json.loads(call.function.arguments), tool_schema)
-            runtime.note_llm_call(config.BACKUP_PROVIDER, config.LLAMA_MODEL, tool_name, tokens_in, tokens_out, elapsed_ms,
-                                  fallback=_fallback)
-            return args
+            args, bad = _checked_args(call.function.arguments, tool_schema)
+            if bad is None:
+                runtime.note_llm_call("llama", config.LLAMA_MODEL, tool_name, tokens_in, tokens_out, elapsed_ms,
+                                      fallback=_fallback)
+                return args
+            problem = f"Llama's '{tool_name}' reply was unusable: {bad}"
+            break
 
     runtime.note_llm_call(config.BACKUP_PROVIDER, config.LLAMA_MODEL, tool_name, tokens_in, tokens_out, elapsed_ms,
                           fallback=_fallback, ok=False)
-    raise RuntimeError(f"Llama did not return the expected '{tool_name}' tool call")
+    raise llm_gateway.InvalidOutput(problem)
+
+
+def _checked_args(raw: str, schema: dict[str, Any]) -> tuple[dict | None, str | None]:
+    """Parse a tool call's arguments and check they hold the schema's required fields.
+
+    Smaller models sometimes send broken JSON or leave out a required field (a step with no `code`).
+    Returned as a failure here, the step is handed to the backup provider; returned as-is it would
+    crash the run later with a bare KeyError."""
+    try:
+        args = json.loads(raw)
+    except (TypeError, ValueError):
+        return None, "the arguments were not valid JSON"
+    if not isinstance(args, dict):
+        return None, "the arguments were not a JSON object"
+    args = _drop_absent(args, schema)         # an optional field given as null is a field not given
+    # "required" means present and not null. It does not mean non-empty: a schema may define an empty string as a
+    # valid value (Triage's "reason" is empty when a question is accepted). A field that must not be empty says so
+    # with minLength, which is enforced below for every string field present.
+    for key in schema.get("required") or []:
+        if args.get(key) is None:
+            return None, f"the required field '{key}' was missing"
+    for key, prop in (schema.get("properties") or {}).items():
+        value = args.get(key)
+        if isinstance(prop, dict) and isinstance(value, str) and len(value) < int(prop.get("minLength") or 0):
+            return None, f"the field '{key}' was shorter than its minimum length"
+    return args, None
 
 
 def call_text(system: str, user_content: str, max_tokens: int = 2048) -> str:

@@ -154,7 +154,11 @@ def trend(r: dict) -> str:
     from app.analyst.explain import extreme_text
     ch = r["change_pct"]
     return "\n".join([
-        f"### {('Average' if r['aggregation'] == 'avg' else 'Total')} {r['value']} by {r['frequency']}",
+        f"### {('Average' if r['aggregation'] == 'avg' else 'Number of' if r['aggregation'] == 'count' else 'Total')} "
+        f"{r['value']} by {r['frequency']}",
+        *([f"Counted from `{r['date']}`: {r['records']:,} dated records"
+           + (f"; {r['undated']:,} without a date were left out" if r.get('undated') else "") + "."]
+          if r["aggregation"] == "count" else []),
         f"From **{f(r['first']['value'])}** in {r['first']['period']} to **{f(r['last']['value'])}** in "
         f"{r['last']['period']}: a change of {f(r['change'])}" + (f" ({ch:+.1f}%)" if ch is not None else "") + ".",
         ((extreme_text({p_["period"]: p_["value"] for p_ in (r.get("whole_points") or r.get("points") or [])}, bold=False)
@@ -314,7 +318,8 @@ def _charts(tool: str, r: dict) -> list[dict]:
                     [{"column": x["column"], "difference %": x["difference_pct"]} for x in r["numeric"][:8]
                      if x["difference_pct"] is not None])
     if tool == "trend":
-        return [{"type": "line", "title": f"{r['value']} by {r['frequency']}", "x": "period", "y": r["value"],
+        return [{"type": "line", "title": ("number of " if r.get("aggregation") == "count" else "") +
+                 f"{r['value']} by {r['frequency']}", "x": "period", "y": r["value"],
                  "data": [{"period": pt["period"], r["value"]: pt["value"]} for pt in r["points"]]}]
     if tool == "missing_values":
         return _bar("missing values by column", "column", "missing",

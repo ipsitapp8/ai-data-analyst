@@ -46,6 +46,14 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.6-flash"
 # Bounded retry-with-backoff for the free tier's per-minute rate limit (429),
 # tried before failing over to Llama -- most 429s clear within a retry or two.
 GEMINI_RATE_LIMIT_RETRIES = int(os.getenv("GEMINI_RATE_LIMIT_RETRIES", "2"))
+# Gemini sometimes answers without the required structured output (an empty reply, prose, a malformed
+# function call), most often while it is overloaded. One more try on Gemini costs seconds and often succeeds,
+# where failing straight over to the backup model ends the run whenever the backup is not healthy.
+# Truncated, filtered, blocked and wrong-function replies are never retried: asking again does not change them.
+GEMINI_MALFORMED_RETRIES = int(os.getenv("GEMINI_MALFORMED_RETRIES", "1"))
+# One Gemini request may not take longer than this. Without a limit an overloaded Gemini holds a request for
+# minutes before answering 503, and the whole run hits its time limit before it can fail over to the backup.
+GEMINI_REQUEST_TIMEOUT_SECONDS = int(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "75"))
 GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS = int(os.getenv("GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS", "30"))
 # How long one request to a hosted model may take before it is given up on. Without a limit a connection that never
 # answers holds the run for ever (Gemini) or for ten minutes (the OpenAI-compatible client's default). Never below the
@@ -58,11 +66,38 @@ LLAMA_RETRIES = max(0, int(os.getenv("LLAMA_RETRIES", "2")))
 # --- Llama (Critic only) ---
 # A second, different model family for the Critic's independent verification --
 # genuinely independent means a different model, not just a different prompt on
-# the same one. Defaults to Meta's official Llama API (OpenAI-compatible); point
-# LLAMA_BASE_URL at Groq/Together/OpenRouter/etc instead if that's what your key is for.
+# the same one. Defaults to Groq's OpenAI-compatible API with openai/gpt-oss-20b, the
+# setup this project runs on: a key that Groq issued is rejected with a 401 by any other
+# endpoint, so a model name set without LLAMA_BASE_URL must not silently point somewhere else.
+# Point LLAMA_BASE_URL (and LLAMA_MODEL) at Meta's Llama API, Together, OpenRouter, etc. if your key is for one of those.
 LLAMA_API_KEY = _secret("LLAMA_API_KEY")
-LLAMA_MODEL = os.getenv("LLAMA_MODEL", "").strip() or "Llama-4-Maverick-17B-128E-Instruct-FP8"
-LLAMA_BASE_URL = os.getenv("LLAMA_BASE_URL", "").strip() or "https://api.llama.com/compat/v1/"
+LLAMA_MODEL = os.getenv("LLAMA_MODEL", "").strip() or "openai/gpt-oss-20b"
+LLAMA_BASE_URL = os.getenv("LLAMA_BASE_URL", "").strip() or "https://api.groq.com/openai/v1"
+
+# --- Hybrid-routing providers (app/llm/) ---
+# Used only when LLM_HYBRID_ROUTING_ENABLED is on, and each only once it has a key AND a model: a key alone never
+# changes routing. No model ID has a default (a default the provider retires fails every request); the base URLs
+# default to each provider's documented OpenAI-compatible endpoint and can be overridden. These are separate from
+# the legacy LLAMA_* settings above, which keep working exactly as before and are never read as Groq settings.
+def _model(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
+GROQ_API_KEY = _secret("GROQ_API_KEY")
+GROQ_MODEL = _model("GROQ_MODEL")
+GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "").strip() or "https://api.groq.com/openai/v1"
+NVIDIA_API_KEY = _secret("NVIDIA_API_KEY")
+NVIDIA_MODEL = _model("NVIDIA_MODEL")
+NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "").strip() or "https://integrate.api.nvidia.com/v1"
+MISTRAL_API_KEY = _secret("MISTRAL_API_KEY")
+MISTRAL_MODEL = _model("MISTRAL_MODEL")
+MISTRAL_BASE_URL = os.getenv("MISTRAL_BASE_URL", "").strip() or "https://api.mistral.ai/v1"
+OPENROUTER_API_KEY = _secret("OPENROUTER_API_KEY")
+OPENROUTER_MODEL = _model("OPENROUTER_MODEL")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "").strip() or "https://openrouter.ai/api/v1"
+# Optional OpenRouter attribution headers (HTTP-Referer, X-Title). Sent only when set.
+OPENROUTER_HTTP_REFERER = os.getenv("OPENROUTER_HTTP_REFERER", "").strip()
+OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "").strip()
 
 
 def _is_template_value(value: str) -> bool:
@@ -146,6 +181,9 @@ CORS_ALLOWED_ORIGINS = os.getenv("CORS_ALLOWED_ORIGINS", "")
 # read into memory/disk -- otherwise an arbitrarily large upload can exhaust
 # either.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))  # 200 MB
+# Uploaded files up to this size are also kept in the database, so a host with a
+# throw-away disk (Render's free tier) can put them back after a restart. 0 turns it off.
+STORE_UPLOAD_BYTES = int(os.getenv("STORE_UPLOAD_BYTES", str(25 * 1024 * 1024)))  # 25 MB
 
 # --- Outbound email (team invites) ---
 # Gmail SMTP by default: SMTP_USER is the full Gmail address, SMTP_PASSWORD is
@@ -235,10 +273,58 @@ RUN_MAX_COST_USD = float(os.getenv("RUN_MAX_COST_USD", "0"))
 
 # --- Providers ---
 # When false, a Gemini failure fails the run instead of continuing on Llama.
+# Which provider answers first: "gemini" or "llama" (the LLAMA_* endpoint, Groq by default). The other is the
+# backup. Gemini is the default: the small Groq model writes unreliable analysis code (unclosed brackets, wrong columns).
+LLM_PRIMARY = (os.getenv("LLM_PRIMARY", "gemini").strip().lower() or "gemini")
 LLM_FAILOVER_ENABLED = _bool("LLM_FAILOVER_ENABLED", "true")
 # USD per 1M tokens, "input,output". Estimates only; override per deployment.
 LLM_PRICE_GEMINI = os.getenv("LLM_PRICE_GEMINI", "0.30,2.50")
 LLM_PRICE_LLAMA = os.getenv("LLM_PRICE_LLAMA", "0.20,0.60")
+# The hybrid providers: blank = the Llama estimate above, as every non-Gemini provider was priced before.
+LLM_PRICE_GROQ = os.getenv("LLM_PRICE_GROQ", "").strip()
+LLM_PRICE_NVIDIA = os.getenv("LLM_PRICE_NVIDIA", "").strip()
+LLM_PRICE_MISTRAL = os.getenv("LLM_PRICE_MISTRAL", "").strip()
+LLM_PRICE_OPENROUTER = os.getenv("LLM_PRICE_OPENROUTER", "").strip()
+
+# --- LLM gateway (app/llm_gateway.py) ---
+# One model step (all retries and the fallback together) never takes longer than this, nor past the run's deadline.
+LLM_REQUEST_DEADLINE_SECONDS = float(os.getenv("LLM_REQUEST_DEADLINE_SECONDS", "120"))
+# An attempt is not started with less time than this left; a retry also keeps this much back for the fallback.
+LLM_MIN_ATTEMPT_SECONDS = float(os.getenv("LLM_MIN_ATTEMPT_SECONDS", "5"))
+LLM_FALLBACK_RESERVE_SECONDS = float(os.getenv("LLM_FALLBACK_RESERVE_SECONDS", "15"))
+# Circuit breaker, per provider: this many timeouts / rate limits / outages within the window open it for the cooldown;
+# then a single probe call decides whether it closes again.
+LLM_BREAKER_FAILURES = int(os.getenv("LLM_BREAKER_FAILURES", "5"))
+LLM_BREAKER_WINDOW_SECONDS = float(os.getenv("LLM_BREAKER_WINDOW_SECONDS", "30"))
+LLM_BREAKER_COOLDOWN_SECONDS = float(os.getenv("LLM_BREAKER_COOLDOWN_SECONDS", "30"))
+# An exhausted quota opens the circuit at once, for the provider's Retry-After or this long; never retried in a loop.
+LLM_QUOTA_COOLDOWN_SECONDS = float(os.getenv("LLM_QUOTA_COOLDOWN_SECONDS", "300"))
+# A 429 asking to wait longer than this is treated as an exhausted quota rather than a short burst limit.
+LLM_QUOTA_RETRY_AFTER_SECONDS = float(os.getenv("LLM_QUOTA_RETRY_AFTER_SECONDS", "120"))
+# A provider that refused its API key is skipped for this long (not a circuit failure: a key does not fix itself).
+LLM_AUTH_HOLD_SECONDS = float(os.getenv("LLM_AUTH_HOLD_SECONDS", "300"))
+# The Llama-compatible endpoint: per-request timeout, and retries of a transient failure (the gateway's, not the SDK's).
+LLAMA_REQUEST_TIMEOUT_SECONDS = float(os.getenv("LLAMA_REQUEST_TIMEOUT_SECONDS", "60"))
+LLAMA_TRANSIENT_RETRIES = int(os.getenv("LLAMA_TRANSIENT_RETRIES", "1"))
+
+# --- Hybrid multi-provider routing (app/llm/routing.py) ---
+# Off by default: with it off, every call takes the existing Gemini -> Llama path unchanged.
+LLM_HYBRID_ROUTING_ENABLED = _bool("LLM_HYBRID_ROUTING_ENABLED", "false")
+# Global provider order for every agent without its own LLM_<AGENT>_PROVIDERS (blank: gemini,groq,nvidia,openrouter).
+# The Critic has its own default (groq,nvidia,openrouter). Entries may pin a model: "groq=openai/gpt-oss-120b".
+LLM_PROVIDER_PRIORITY = os.getenv("LLM_PROVIDER_PRIORITY", "").strip()
+# At most this many providers are tried for one step (the step's deadline still applies on top).
+LLM_MAX_PROVIDER_ATTEMPTS = int(os.getenv("LLM_MAX_PROVIDER_ATTEMPTS", "4"))
+LLM_PROVIDER_TIMEOUT_SECONDS = float(os.getenv("LLM_PROVIDER_TIMEOUT_SECONDS", "60"))
+# Retries of a timeout-free transient failure (429 burst, 5xx, network) on the same provider before the next one.
+LLM_PROVIDER_TRANSIENT_RETRIES = int(os.getenv("LLM_PROVIDER_TRANSIENT_RETRIES", "1"))
+# Mistral is implemented but stays out of every route until its billing is active and this is turned on.
+MISTRAL_ENABLED = _bool("MISTRAL_ENABLED", "false")
+# true: the Critic fails rather than verify on the Executor's own model family. false (the existing behaviour): it
+# falls back to a same-family model and records the verification as NOT independent.
+LLM_CRITIC_REQUIRE_INDEPENDENT = _bool("LLM_CRITIC_REQUIRE_INDEPENDENT", "false")
+# A provider that answered 402 (no billing) is not called again for this long.
+LLM_BILLING_HOLD_SECONDS = float(os.getenv("LLM_BILLING_HOLD_SECONDS", "3600"))
 
 # --- Retention ---
 # Sandbox workspaces of finished analyses older than this are deleted. Database

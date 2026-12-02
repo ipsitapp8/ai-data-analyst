@@ -1,5 +1,5 @@
 ---
-title: DataSage
+title: Silt
 emoji: "📊"
 colorFrom: green
 colorTo: gray
@@ -10,7 +10,7 @@ license: mit
 short_description: Autonomous AI data analyst with a self-verifying Critic
 ---
 
-# AI Data Analyst
+# Silt
 
 An autonomous AI agent that takes a raw CSV and a plain-English business question, and
 independently **plans → writes code → executes it (sandboxed) → self-corrects on errors →
@@ -204,6 +204,13 @@ frontend/
   style/theme.py                  shared CSS + component helpers
   api_client.py                   requests wrapper around the backend
 ```
+
+## Deployment (your own server, e.g. Vultr)
+
+On a server you control (Ubuntu 22.04 with Docker), Silt runs with the **full Docker sandbox** for AI-generated
+code. The sandbox containers are started through a rootless Docker daemon, and no container gets the Docker
+socket. Postgres listens on loopback only, Caddy is the only public entry point, and a shared access password
+gates the site. One script sets it up: see [deploy/vultr/README.md](deploy/vultr/README.md).
 
 ## Deployment (Hugging Face Spaces)
 

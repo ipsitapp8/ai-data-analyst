@@ -58,10 +58,11 @@ def test_after_the_last_retry_the_backup_answers(providers, code):
 
 
 @pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.RemoteProtocolError("reset")])
-def test_a_request_that_never_arrived_is_sent_again(providers, error):
+def test_a_request_that_never_arrived_goes_to_the_backup(providers, error):
+    """The gateway fails over at once rather than repeating the request on the provider that could not be reached."""
     calls, waits, script = providers
     script += [error]
-    assert llm_client.call_tool(**ARGS) == {"ok": "gemini"} and calls == ["gemini", "gemini"] and len(waits) == 1
+    assert llm_client.call_tool(**ARGS) == {"ok": "llama"} and calls == ["gemini", "llama"] and waits == []
 
 
 @pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), api_error(400, "INVALID_ARGUMENT"), api_error(401), api_error(404)])
@@ -95,9 +96,9 @@ def test_both_clients_are_built_with_a_time_limit(monkeypatch):
     monkeypatch.setattr(llm_client, "_client", None)
     monkeypatch.setattr(llm_client_llama, "_client", None)
     backup = llm_client_llama.get_client()
-    assert backup.timeout == config.LLM_REQUEST_TIMEOUT_SECONDS and backup.max_retries == config.LLAMA_RETRIES
+    assert backup.timeout == config.LLAMA_REQUEST_TIMEOUT_SECONDS and backup.max_retries == 0   # the gateway owns retries
     primary = llm_client.get_client()
-    assert primary._api_client._http_options.timeout == config.LLM_REQUEST_TIMEOUT_SECONDS * 1000
+    assert primary._api_client._http_options.timeout == config.GEMINI_REQUEST_TIMEOUT_SECONDS * 1000
     assert 10_000 <= llm_client._request_timeout_ms() <= config.LLM_REQUEST_TIMEOUT_SECONDS * 1000
     llm_client._client = llm_client_llama._client = None
 
@@ -122,8 +123,7 @@ def test_a_connection_that_never_answers_is_given_up_on(monkeypatch):
     threading.Thread(target=lambda: held.append(server.accept()), daemon=True).start()
     monkeypatch.setattr(config, "LLAMA_API_KEY", "test-key")
     monkeypatch.setattr(config, "LLAMA_BASE_URL", f"http://127.0.0.1:{server.getsockname()[1]}/v1")
-    monkeypatch.setattr(config, "LLM_REQUEST_TIMEOUT_SECONDS", 1)
-    monkeypatch.setattr(config, "LLAMA_RETRIES", 0)
+    monkeypatch.setattr(config, "LLAMA_REQUEST_TIMEOUT_SECONDS", 1)
     monkeypatch.setattr(llm_client_llama, "_client", None)
     started = time.monotonic()
     try:
@@ -144,52 +144,9 @@ def test_a_spent_daily_allowance_is_not_retried(providers):
     assert llm_client.call_tool(**ARGS) == {"ok": "llama"} and calls == ["gemini", "llama"] and waits == []
 
 
-def test_a_per_minute_limit_is_still_retried(providers):
+def test_a_per_minute_limit_goes_to_the_backup_without_waiting(providers):
     calls, waits, script = providers
     script += [errors.ClientError(429, {"error": {"code": 429, "message": "synthetic", "details": [
         {"violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},
         {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "7s"}]}})]
-    assert llm_client.call_tool(**ARGS) == {"ok": "gemini"} and waits == [7.0]
-
-
-SPENT = errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "synthetic", "details": [
-    {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}})
-
-
-def test_once_the_daily_allowance_is_spent_gemini_is_not_asked_again(providers):
-    calls, waits, script = providers
-    script += [SPENT]
-    for _ in range(4):
-        assert llm_client.call_tool(**ARGS) == {"ok": "llama"}
-    assert calls.count("gemini") == 1 and calls.count("llama") == 4          # one request found out; the rest went straight to the backup
-    assert llm_client.gemini_daily_quota_spent()
-
-
-def test_the_spent_allowance_is_rechecked_later_so_gemini_comes_back(providers, monkeypatch):
-    calls, waits, script = providers
-    script += [SPENT]
-    llm_client.call_tool(**ARGS)
-    clock = llm_client.time.monotonic()
-    monkeypatch.setattr(llm_client.time, "monotonic", lambda: clock + llm_client.GEMINI_DAILY_QUOTA_RECHECK_SECONDS + 1)
-    assert llm_client.call_tool(**ARGS) == {"ok": "gemini"}
-
-
-def test_a_per_minute_limit_is_not_remembered(providers):
-    calls, waits, script = providers
-    script += [api_error(429, "RESOURCE_EXHAUSTED")] * 3
-    llm_client.call_tool(**ARGS)
-    assert not llm_client.gemini_daily_quota_spent()
-
-
-def test_the_skipped_primary_is_named_honestly_when_the_backup_also_fails(providers, monkeypatch):
-    calls, waits, script = providers
-    script += [SPENT]
-    llm_client.call_tool(**ARGS)
-
-    def down(**kw):
-        raise errors.ClientError(401, {"error": {"code": 401, "message": "synthetic"}})
-    monkeypatch.setattr(llm_client_llama, "call_tool", down)
-    with pytest.raises(llm_client.runtime.ProviderUnavailable) as e:
-        llm_client.call_tool(**ARGS)
-    text = str(e.value.user_message)
-    assert "daily quota is already used up" in text and "synthetic" not in text and "test-key" not in text
+    assert llm_client.call_tool(**ARGS) == {"ok": "llama"} and calls == ["gemini", "llama"]

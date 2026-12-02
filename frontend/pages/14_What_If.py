@@ -19,13 +19,20 @@ from what_if_library import editing_banner, library_tab
 from what_if_grid import grid_section
 from what_if_models import builder_tab, model_choices
 from what_if_segments import segments_tab
+from what_if_universal import explore_tab
 from what_if_time import MAPPING_FIELDS, baseline_caption, compare_tab, legend, period_picker, version_picker
 from what_if_decision import (break_even_section, goal_seek_section, simulation_section, verification_panel)
 
 page_setup("What-if")
 render_sidebar("what_if")
 require_active_team("What-if simulator")
-page_header("What-if simulator", "Change prices, costs, volume or conversion and see the arithmetic. Scenarios, not forecasts.")
+# Page-scoped skin (style/whatif.css): every rule hangs off .wx-scope, so no other page is affected.
+from pathlib import Path as _Path
+_css = " ".join((_Path(__file__).resolve().parents[1] / "style" / f).read_text(encoding="utf-8") for f in ("whatif.css", "whatif_result.css"))
+st.markdown("<style>" + " ".join(line.strip() for line in _css.splitlines() if line.strip()) + "</style>", unsafe_allow_html=True)
+html('<div class="wx-scope"></div><div class="wx-eyebrow">What-if</div>'
+     '<h1 class="wx-title">What would you like to explore?</h1>'
+     '<p class="wx-lede">Explore possibilities, test assumptions and understand potential outcomes before making a decision.</p>')
 
 try:
     catalog = scenario_models()
@@ -36,10 +43,14 @@ except ApiError as e:
     st.error(f"Backend unreachable: {e}")
     st.stop()
 
-st.warning(catalog["disclaimer"])
+html(f'<div class="wx-note">{esc(catalog["disclaimer"])}</div>')
+from style.theme import page_intro
+page_intro("Test a change before you make it. For example: what happens to profit if price goes up 5%, or to bed use if admissions double?",
+           ["Step 1: choose your field (domain) and how to begin; pick a dataset if you have one", "Step 2: pick a question, or type your own goal", "Step 3: enter the numbers, press Run, and read the result"],
+           tip="Results are calculations from your numbers and assumptions. They are not predictions.")
 models = model_choices(catalog["models"], custom_models)
-prediction_tab, dataset_tab, build_tab, segments_tab_, periods_tab, models_tab, saved_tab = st.tabs(["Predictive what-if", "Dataset what-if", "Build a scenario", "Segments", "Compare periods",
-                                                                                                          f"Custom models ({len(custom_models)})", f"Saved scenarios ({len(saved)})"])
+explore_tab_, build_tab, segments_tab_, periods_tab, models_tab, saved_tab = st.tabs(["Explore any scenario", "Business scenario", "Segments", "Compare periods",
+                                                                         f"Custom models ({len(custom_models)})", f"Saved scenarios ({len(saved)})"])
 
 
 def data_baseline_note(seed: dict | None, baseline: dict, inputs: dict) -> None:
@@ -58,114 +69,6 @@ def data_baseline_note(seed: dict | None, baseline: dict, inputs: dict) -> None:
         st.warning("These figures start from a baseline that is not confirmed by the recorded data. See the baseline check above.")
     elif ver.get("caveats"):
         st.info(f"The baseline reconciles with the recorded data, with {len(ver['caveats'])} caveat(s) listed under the baseline check.")
-
-
-with prediction_tab:
-    st.markdown("### Train a dataset-backed prediction model")
-    st.caption("Choose the outcome and predictors explicitly. Silt evaluates a model against a naive baseline; this is prediction, not a causal scenario.")
-    if not datasets:
-        st.info("Upload a dataset first.")
-    else:
-        pds = st.selectbox("Dataset for prediction", datasets, format_func=lambda d: d["filename"], key="wi_predict_dataset")
-        pcols = [c["name"] for c in pds.get("profile", {}).get("columns", [])]
-        if len(pcols) < 2:
-            st.warning("This dataset needs at least an outcome column and one predictor column.")
-        else:
-            target = st.selectbox("Outcome / target column", pcols, index=None, placeholder="Choose what you want to predict", key="wi_predict_target")
-            candidates = [c for c in pcols if c != target]
-            features = st.multiselect("Predictor columns (only these will be used)", candidates, key="wi_predict_features")
-            task_choice = st.selectbox("Prediction type", ["Auto-detect from target", "Classification", "Regression"], key="wi_predict_task")
-            test_size = st.selectbox("Held-out evaluation share", [0.2, 0.25, 0.3], index=1,
-                                     format_func=lambda x: f"{int(x * 100)}%", key="wi_predict_test_size")
-            rows_text = st.text_area("Optional hypothetical input rows (JSON)", value="[]", height=110,
-                                     help='Example: [{"attendance": 85}] — use the exact selected predictor column names.',
-                                     key="wi_predict_rows")
-            if st.button("Train, evaluate and predict", type="primary", key="wi_predict_run"):
-                if not target:
-                    st.error("Choose an outcome column first.")
-                elif not features:
-                    st.error("Choose at least one predictor column. Silt will not silently add other columns.")
-                else:
-                    try:
-                        input_rows = json.loads(rows_text or "[]")
-                        if isinstance(input_rows, dict):
-                            input_rows = [input_rows]
-                        if not isinstance(input_rows, list) or any(not isinstance(r, dict) for r in input_rows):
-                            raise ValueError("Enter a JSON object or a list of JSON objects.")
-                        report = dataset_predict(pds["id"], target, features,
-                                                 task=None if task_choice.startswith("Auto") else task_choice.lower(),
-                                                 rows=input_rows, test_size=float(test_size))
-                        st.session_state["wi_predict_report"] = report
-                        st.session_state["wi_predict_dataset_name"] = pds["filename"]
-                    except (json.JSONDecodeError, ValueError) as e:
-                        st.error(f"Check the prediction input: {e}")
-                    except ApiError as e:
-                        st.error(f"The dataset cannot support this prediction: {e}")
-            report = st.session_state.get("wi_predict_report")
-            if report and report.get("target") == target and report.get("dataset", {}).get("dataset_id") == pds["id"]:
-                st.caption(f"Evaluated {report['rows_used']:,} rows · target: `{report['target']}` · predictors: " + ", ".join(f"`{x}`" for x in report["features"]))
-                metrics = report.get("metrics", {})
-                metric_names = (["accuracy", "balanced_accuracy", "macro_f1", "roc_auc"] if report["task"] == "classification"
-                                else ["r2", "mae", "rmse"])
-                shown = [(k, metrics[k]) for k in metric_names if metrics.get(k) is not None]
-                if shown:
-                    cards = st.columns(len(shown))
-                    for card, (key, value) in zip(cards, shown):
-                        card.metric(key.replace("_", " ").title(), f"{value:.3f}")
-                if report.get("beats_baseline"):
-                    st.success("The model beat the naive baseline on the evaluation checks.")
-                else:
-                    st.warning("The model did not clearly beat the naive baseline. Treat predictions as unreliable.")
-                importance = pd.DataFrame(report.get("importance") or [])
-                if not importance.empty:
-                    st.markdown("**Predictor importance (not causation)**")
-                    st.dataframe(importance, use_container_width=True, hide_index=True)
-                if report.get("predictions"):
-                    st.markdown("**Hypothetical predictions**")
-                    st.dataframe(pd.DataFrame(report["predictions"]), use_container_width=True, hide_index=True)
-                for note in report.get("limitations", []):
-                    st.caption("• " + note)
-
-
-with dataset_tab:
-    st.markdown("### Run a hypothetical change on your uploaded data")
-    st.caption("This changes only the selected numeric column and recomputes a statistic. It is a deterministic scenario, not a causal claim or an ML prediction.")
-    if not datasets:
-        st.info("Upload a dataset first.")
-    else:
-        ds = st.selectbox("Dataset", datasets, format_func=lambda d: d["filename"], key="wi_generic_dataset")
-        profile = ds.get("profile", {}).get("columns", [])
-        numeric_cols = [c["name"] for c in profile if c.get("kind") == "numeric"]
-        all_cols = [c["name"] for c in profile]
-        if not numeric_cols:
-            st.warning("This dataset has no numeric columns suitable for a percentage adjustment.")
-        else:
-            c1, c2 = st.columns(2)
-            column = c1.selectbox("Numeric column to change", numeric_cols, key="wi_generic_column")
-            change = c2.number_input("Hypothetical change (%)", min_value=-100.0, max_value=1000.0, value=-10.0, step=1.0, key="wi_generic_change")
-            c3, c4 = st.columns(2)
-            aggregation = c3.selectbox("Recalculate using", ["sum", "mean", "median", "min", "max"], key="wi_generic_agg")
-            group_options = ["(overall)"] + [c for c in all_cols if c != column]
-            group = c4.selectbox("Break down by (optional)", group_options, key="wi_generic_group")
-            if st.button("Run dataset scenario", type="primary", key="wi_generic_run"):
-                try:
-                    out = dataset_what_if(ds["id"], column, change, aggregation, None if group == "(overall)" else group)
-                    st.success(f"Scenario calculated over {out['rows_used']:,} non-missing rows in `{column}`.")
-                    st.caption(out["interpretation"])
-                    if "groups" in out:
-                        table = pd.DataFrame(out["groups"])
-                        st.dataframe(table, use_container_width=True, hide_index=True)
-                        fig = go.Figure()
-                        fig.add_bar(x=table["group"], y=table["baseline"], name="Baseline")
-                        fig.add_bar(x=table["group"], y=table["scenario"], name="Hypothetical")
-                        fig.update_layout(barmode="group", title=f"{aggregation.title()} of {column} by {group} (hypothetical)")
-                        plot(fig, height=320)
-                    else:
-                        st.metric("Baseline", f"{out['baseline']:,.2f}" if out["baseline"] is not None else "—")
-                        st.metric("Hypothetical", f"{out['scenario']:,.2f}" if out["scenario"] is not None else "—",
-                                  f"{out['percentage_change']:+.2f}%" if out["percentage_change"] is not None else None)
-                except ApiError as e:
-                    st.error(f"Could not run this scenario: {e}")
 
 
 def render_build():
@@ -340,6 +243,9 @@ def render_build():
             st.rerun()
         except ApiError as e:
             st.error(str(e))
+
+with explore_tab_:
+    explore_tab(datasets)
 
 with build_tab:
     render_build()

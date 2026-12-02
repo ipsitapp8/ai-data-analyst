@@ -200,7 +200,13 @@ def infer_spec(profile: dict, question: str, resolved_metrics: list[dict] | None
     if formula is None:
         return None
     time_column, note = choose_time_column(time_cols, question)
-    spec = {"formula": formula, "label": label, "filters": filters, "time_column": time_column, "question": question}
+    notes: list[str] = []
+    if not filters:
+        from app import root_cause as rc
+        used = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", formula))
+        filters, notes = rc.infer_scope(profile, question, {time_column, *used})
+    spec = {"formula": formula, "label": label, "filters": filters, "time_column": time_column, "question": question,
+            "scope_notes": notes}
     if note:
         spec["time_note"] = note
     return spec
@@ -830,7 +836,7 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
 
     requested = spec.get("dimensions")
     # a column filtered to one value cannot divide the change: that one value would "account for" all of it
-    held = {f.get("column") for f in spec.get("filters") or [] if f.get("op") == "=="}
+    held = {f["column"] for f in base_filters if f["op"] in ("==", "in")}
     exclude = {time_column, *formula.columns, *held}
     dims = [d for d in requested if d in df.columns and d not in exclude] if requested \
         else breakdown_dimensions(profile, exclude, spec.get("question") or "", formula.is_additive)
@@ -1007,8 +1013,21 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
                       "y": [pvm["price_effect"], pvm["volume_effect"], pvm["entry_exit_effect"], delta]}],
             "layout": {"title": {"text": "Price, volume and entry/exit effects"}}}})
 
+    root_cause = None
+    if budget.exhausted == "":
+        try:
+            from app import root_cause as rc
+            root_cause = rc.diagnose(
+                df, profile, formula=formula, label=label, base_filters=base_filters, time_column=time_column,
+                period_a=period_a, period_b=period_b, fa=fa, fb=fb, scale=scale, delta=explain, base=base,
+                dimensions=dimensions, ranked=ranked, question=spec.get("question") or "", inputs=spec,
+                within_noise=within_noise, comparability=comparability, spec_notes=list(spec.get("scope_notes") or []),
+                budget=Budget(max_engine_calls=240, max_seconds=20.0))
+        except (me.FormulaError, ValueError, KeyError, TypeError) as e:   # the decomposition stands without it
+            root_cause = {"error": f"The root-cause evidence layer could not run: {e}"}
+
     return {
-        **base, "status": "complete" if conclusive else "inconclusive", "summary": summary,
+        **base, "status": "complete" if conclusive else "inconclusive", "summary": summary, "root_cause": root_cause,
         "decomposition_method": "additive" if formula.is_additive else "rate_and_mix" if parts else "not_decomposable",
         "dimensions": dimensions, "ranked_contributors": ranked[:15], "price_volume": pvm,
         "drilldowns": drilldowns, "hypotheses": hypotheses, "unresolved": unresolved,

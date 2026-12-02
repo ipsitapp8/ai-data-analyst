@@ -112,6 +112,64 @@ def general_intent(low: str, df: pd.DataFrame) -> dict | None:
     return None
 
 
+_PERIODIC = re.compile(r"\btrends?\b|over time|\b(?:daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b|"
+                       r"\b(?:by|per|each|every|a|month by|week by)\s+(?:day|week|month|quarter|year)\b|time series", re.I)
+_RECORD_WORDS = {"record", "records", "row", "rows", "entry", "entries", "visit", "visits", "admission", "admissions",
+                 "order", "orders", "transaction", "transactions", "booking", "bookings", "ticket", "tickets",
+                 "case", "cases", "appointment", "appointments", "signup", "signups", "registration", "registrations",
+                 "enrolment", "enrolments", "enrollment", "enrollments", "application", "applications", "claim",
+                 "claims", "trip", "trips", "ride", "rides", "call", "calls", "incident", "incidents", "event", "events"}
+_BACKREF = re.compile(r"\b(that|those|it|them|this|these|same|previous|last (?:one|result|answer))\b", re.I)
+
+
+def record_count_trend(message: str, df: pd.DataFrame) -> dict | None:
+    """"Show the monthly patient visit trend", "how many patients visited each month", "orders per week": the number
+    of records (or of distinct patients / customers) per calendar period -- a COUNT over a date column, never a
+    value-frequency table of an id and never one total for all time. None unless the data has a date column, the
+    message asks about time, names no numeric measure, and names what is counted (records, visits, orders, the
+    things an id column identifies, or "how many / number of"). A message that refers back ("plot that per month")
+    is the follow-up handlers' and is left alone."""
+    low = message.lower()
+    if not _PERIODIC.search(low) or _BACKREF.search(low):
+        return None
+    dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
+    if not dates:
+        return None
+    from app.analyst import intent
+    from app.analyst import semantics
+    from app.analyst.deliverables import _group_col, _stem, measures_in
+    from app.analyst.schema_profile import _tokens as col_tokens
+    prof = semantics.profile(df)
+    if measures_in(message, df, prof) or _numeric_named(df, low):
+        return None                       # a measure is named: the measure's own trend
+    if _group_col(message, df, prof):
+        return None                       # "visits per month by city": a breakdown, not one series
+    words = re.findall(r"[a-z]+", low)
+    date_words = {col_tokens(c)[0] for c in dates if col_tokens(c)}
+    roles = prof["roles"]
+    counted, noun = None, None
+    for w in words:
+        if w in _RECORD_WORDS or _stem(w) in {_stem(x) for x in date_words}:
+            noun = noun or w
+            continue
+        c = intent.count_target(w, df, roles) if len(w) > 3 else None
+        if c is not None and roles.get(c, {}).get("role") == "identifier":
+            counted, noun = counted or c, noun or w
+        elif intent._is_record_noun(w, df, roles) and len(w) > 3:  # noqa: SLF001 - "patients" with one id per record
+            noun = noun or w
+    asks_count = bool(re.search(r"\b(how many|number of|count|counts|volume|footfall)\b", low))
+    if noun is None and not asks_count:
+        return None
+    if re.search(r"\b(average|mean|median|total|sum)\b", low) and not asks_count:
+        return None                       # "average per month" of something unnamed: the measure is asked about
+    from app.analyst.followup import auto_freq
+    date = next((c for c in dates if _stem(col_tokens(c)[0]) == _stem(noun or "")), dates[0]) if noun else dates[0]
+    freq = ("W" if re.search(r"week", low) else "Q" if re.search(r"quarter", low) else "Y" if re.search(r"year|annual", low)
+            else "M" if re.search(r"month", low) else "D" if re.search(r"\b(day|daily)\b", low) else auto_freq(df[date]))
+    return {"type": "router", "tool": "trend", "args": {"value": counted, "freq": freq, "agg": "count", "date": date},
+            "reason": "records counted per period"}
+
+
 def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | None:
     """A plan for a request the planner's tools do not cover, or None. `memory` holds the group
     the previous answer ranked first, so "why is that region better?" knows which one."""
@@ -164,6 +222,9 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
         return {"type": "router", "tool": "patterns", "args": {}, "reason": "unusual patterns"}
 
     # --- trends over time --------------------------------------------------------
+    counted = record_count_trend(message, df)
+    if counted is not None:
+        return counted
     if re.search(r"\btrends?\b|over time|monthly|by month|per month|each month|month by month|weekly|by week|"
                  r"quarterly|by quarter|time series", bare):
         dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
@@ -258,7 +319,7 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
 def run(plan: dict, df: pd.DataFrame, memory: dict, filename: str | None = None) -> dict:
     t, a = plan["tool"], plan["args"]
     from app.analyst import tools as _tools
-    if t == "trend":
+    if t == "trend" and a.get("agg") != "count":
         _tools.role_check(df, a.get("value"), a.get("agg", "sum"))
     elif t in ("outliers", "column_change", "rate_change") and a.get("column"):
         _tools.role_check(df, a["column"], "mean")      # an identifier has no distribution, total or level to change
@@ -271,7 +332,7 @@ def run(plan: dict, df: pd.DataFrame, memory: dict, filename: str | None = None)
     if t == "patterns":
         return overview.patterns(df)
     if t == "trend":
-        return overview.trend(df, a["value"], freq=a.get("freq", "M"), agg=a.get("agg", "sum"))
+        return overview.trend(df, a["value"], date=a.get("date"), freq=a.get("freq", "M"), agg=a.get("agg", "sum"))
     if t == "drivers":
         return overview.drivers(df, a["group_column"], a["group"], a.get("outcome"))
     if t == "column_change":

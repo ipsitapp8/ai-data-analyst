@@ -231,6 +231,8 @@ def trend(df: pd.DataFrame, value: str, date: str | None = None, agg: str = "sum
             date, freq = yc, "Y"
     if date is None:
         raise ml.Unsuitable("This dataset has no date or year column, so a trend over time cannot be computed.")
+    if agg == "count":
+        return _count_trend(df, value, date, freq)
     if kind_of(df[value]) != "numeric":
         raise ml.Unsuitable(f"'{value}' is not numeric, so its trend cannot be summed or averaged.")
     d = df[[date, value]].dropna()
@@ -260,6 +262,51 @@ def trend(df: pd.DataFrame, value: str, date: str | None = None, agg: str = "sum
             "first": whole[0], "last": whole[-1], "change": last - first,
             "change_pct": float((last - first) / abs(first) * 100) if first else None,
             "peak": peak, "low": low, "slope_per_period": slope,
+            "note": "A trend describes what happened; it does not by itself predict what will happen next."}
+
+
+def _count_trend(df: pd.DataFrame, counted: str | None, date: str, freq: str) -> dict:
+    """The number of records (visits, orders, tickets) -- or of distinct `counted` values (patients) -- per calendar
+    period, oldest first. A period inside the data's range with no records is a count of 0, not a missing point.
+    Records without a date cannot be placed in time: they are left out and counted."""
+    if counted is not None and counted not in df.columns:
+        raise ml.Unsuitable(f"There is no column named '{counted}'.")
+    when = pd.to_datetime(df[date], errors="coerce")
+    undated = int(when.isna().sum())
+    keep = when.notna()
+    if not keep.any():
+        raise ml.Unsuitable(f"No record has a readable {date}, so records cannot be counted per period.")
+    period = when[keep].dt.to_period(freq)
+    if counted:
+        g = df.loc[keep, counted].groupby(period).nunique()
+    else:
+        g = period.value_counts()
+    full = pd.period_range(period.min(), period.max(), freq=freq)
+    g = g.reindex(full, fill_value=0).sort_index()
+    points = [{"period": str(k), "value": int(v)} for k, v in g.items()][-MAX_TREND_POINTS:]
+    if len(points) < 2:
+        raise ml.Unsuitable("The dated records fall in fewer than two periods, so there is no trend to show.")
+    from app.analyst.followup import _partial_note, partial_periods
+    partial = {p: x for p, x in partial_periods(df[date], freq).items() if any(q["period"] == p for q in points)}
+    for q in points:
+        if q["period"] in partial:
+            q["partial"] = True
+    whole = [q for q in points if not q.get("partial")]
+    if len(whole) < 2:
+        whole, partial = points, {}
+    first, last = whole[0]["value"], whole[-1]["value"]
+    x = np.array([points.index(q) for q in whole], dtype=float)
+    y = np.array([q["value"] for q in whole], dtype=float)
+    label = f"distinct {counted}" if counted else "records"
+    return {"value": label, "counted": counted, "date": date, "aggregation": "count",
+            "frequency": {"M": "month", "Q": "quarter", "W": "week", "D": "day", "Y": "year"}[freq],
+            "points": points, "whole_points": whole,
+            "partial_note": _partial_note(partial, freq, used=True) if partial else None,
+            "first": whole[0], "last": whole[-1], "change": last - first,
+            "change_pct": float((last - first) / abs(first) * 100) if first else None,
+            "peak": max(whole, key=lambda q: q["value"]), "low": min(whole, key=lambda q: q["value"]),
+            "slope_per_period": float(np.polyfit(x, y, 1)[0]),
+            "records": int(keep.sum()), "undated": undated,
             "note": "A trend describes what happened; it does not by itself predict what will happen next."}
 
 

@@ -207,6 +207,12 @@ def ground(tasks: list[dict], df: pd.DataFrame, message: str) -> tuple[list[Deli
                 errs.append(f"{where}: \"stat\" must be one of {', '.join(sorted(STATS))}")
                 continue
             d.stat = st
+            if st == "count" and not d.measures:
+                # "how many patients": what is counted follows the one count rule (distinct ids when they repeat,
+                # else the records), read from the task's own words -- never a numeric column the model picked
+                from app.analyst.deliverables import _count_deliverable
+                cd = _count_deliverable(text, df)
+                d.counted = cd[0] if cd else None
         if kind in ("ranking", "breakdown", "compare") or (kind == "growth" and t.get("by") is not None):
             by = _col(t.get("by"), df, False, prof)
             if by is None or by in prof["measures"]:
@@ -481,10 +487,15 @@ def model_chat(messages: list[dict], max_tokens: int = 900) -> str:
     if not url:
         return planner.model_chat(messages, max_tokens=max_tokens)
     from openai import OpenAI
-    client = OpenAI(base_url=url, api_key=os.getenv("ANALYST_MODEL_KEY", "local"), timeout=planner.MODEL_TIMEOUT)
-    r = client.chat.completions.create(model=os.getenv("ANALYST_DECOMPOSER_MODEL", "default_model"),
-                                       messages=messages, temperature=0.0, max_tokens=max_tokens)
-    return r.choices[0].message.content or ""
+    from app import llm_gateway
+    client = OpenAI(base_url=url, api_key=os.getenv("ANALYST_MODEL_KEY", "local"), timeout=planner.MODEL_TIMEOUT,
+                    max_retries=0)
+
+    def call() -> str:
+        r = client.chat.completions.create(model=os.getenv("ANALYST_DECOMPOSER_MODEL", "default_model"),
+                                           messages=messages, temperature=0.0, max_tokens=max_tokens)
+        return r.choices[0].message.content or ""
+    return llm_gateway.guarded(llm_gateway.local_provider(url), call)
 
 
 def enabled() -> bool:

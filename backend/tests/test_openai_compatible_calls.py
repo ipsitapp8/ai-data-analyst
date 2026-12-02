@@ -71,9 +71,11 @@ def test_a_null_for_an_optional_field_reads_as_not_given(server):
     assert ask() == {"name": "a", "steps": [{"op": "x"}]}
 
 
-def test_a_null_for_a_required_field_is_left_for_the_caller_to_refuse(server):
+def test_a_null_for_a_required_field_is_refused_as_unusable_so_the_backup_can_answer(server):
+    from app.llm_gateway import InvalidOutput
     server(reply({"name": None}))
-    assert ask() == {"name": None}
+    with pytest.raises(InvalidOutput, match="required field 'name'"):
+        ask()
 
 
 def test_a_refused_call_is_asked_for_again_with_the_reason(server):

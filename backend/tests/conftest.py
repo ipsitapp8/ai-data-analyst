@@ -20,6 +20,7 @@ os.environ["UPLOADS_DIR"] = str(_scratch / "data" / "uploads")
 os.environ["WORKSPACES_DIR"] = str(_scratch / "data" / "workspaces")
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-not-for-production-32b"
 os.environ["SANDBOX_BACKEND"] = "subprocess"
+os.environ["LLM_PRIMARY"] = "gemini"   # the provider-order tests assume Gemini answers first; llama-first has its own test
 # The subprocess runner is refused unless explicitly allowed (it is not a
 # security boundary). Tests of the pipeline's own logic opt in here; the
 # sandbox's isolation is tested separately against Docker (test_sandbox_security).
@@ -70,6 +71,15 @@ def unique_email() -> str:
 
 
 @pytest.fixture(autouse=True)
+def _reset_llm_gateway():
+    """Circuit breakers are process-global: one test's simulated outage must not open a circuit for the next."""
+    from app import llm_gateway
+    llm_gateway.reset()
+    yield
+    llm_gateway.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limits():
     """The in-memory auth rate limiter is process-global; without this,
     unrelated tests would trip each other's login/signup limits."""
@@ -79,15 +89,6 @@ def _reset_rate_limits():
 
 
 import pytest  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _forget_spent_gemini_quota():
-    """Gemini's spent daily quota is remembered for a while (so it is not asked again); one test's must not reach the next."""
-    from app.agents import llm_client
-    llm_client.reset_gemini_quota_memory()
-    yield
-    llm_client.reset_gemini_quota_memory()
 
 
 @pytest.fixture(autouse=True)

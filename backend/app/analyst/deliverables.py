@@ -48,7 +48,9 @@ compare comparison versus vs into out about only just like want need know foreca
 prediction predictions project projection projected estimate estimates expect expected likely chart graph plot plots
 visualise visualize visualisation visualization draw give share result results track get there would will next ahead
 period periods quarter quarters days weeks months years please across everyone everybody across then after
-start begin short""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}) - {"sales"}
+start begin short calculate calculating compute computing identify identifying determine find finding figure work
+display provide produce generate create report analyse analyze analysis assess evaluate review highlight name return
+performing""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}) - {"sales"}
 _PRON = re.compile(r"\b(he|she|him|her|his|hers|they|them|their|it|its|this person|that person)\b", re.I)
 _SUMMARY = re.compile(r"\b(summary|summari[sz]e|overview|describe (?:the |this |my )?(?:data(?:set)?|file|table)|"
                       r"description of (?:the |this |my )?(?:data(?:set)?|file|table)|what(?:'s| is) in (?:the |this )?"
@@ -74,13 +76,19 @@ _TASK = re.compile("|".join([r"\b(?:average|mean|avg|median|variance|standard de
                              r"\b(?:check|compare|against|versus|project|estimate)\b"]), re.I)
 
 
+_TASK_VERB = re.compile(r"\s*(?:identify|calculate|compute|determine|find|show|forecast|predict|rank|list|plot|chart|"
+                        r"graph|draw|give|tell|summari[sz]e|estimate|work out|what|which|how|who)\b", re.I)
+
+
 def subsegments(seg: str) -> list[str]:
     """A clause listing several tasks ("the total overtime, the top 3 employees by hours and Priya's average") as
     one piece per task: a new piece starts only where a list item names a task, so "East and West" stays whole."""
     pieces = [x for x in re.split(r",\s+(?:and\s+)?|\s+and\s+|\s+&\s+", seg) if x and x.strip()]
     groups: list[str] = []
     for x in pieces:
-        if not groups or (_TASK.search(x) and _TASK.search(groups[-1])):
+        joins_compared = bool(groups) and re.fullmatch(r"\s*(?:compare|comparing|between)\s+\S+(?:\s+\S+)?\s*", groups[-1], re.I) \
+            and not _TASK_VERB.match(x)       # "compare regions and identify the best one": two tasks, not two values
+        if not groups or (_TASK.search(x) and _TASK.search(groups[-1]) and not joins_compared):
             groups.append(x.strip())
         else:
             groups[-1] += " and " + x.strip()
@@ -100,6 +108,7 @@ class Deliverable:
     order: int                      # position in the message (the answer keeps this order)
     stat: str | None = None         # avg | var | std | median | sum | min | max | count
     measures: list = field(default_factory=list)
+    counted: str | None = None      # a count: the column whose distinct values are counted (None = the records)
     entities: dict = field(default_factory=dict)        # {column: value} from THIS clause (or a recorded reference)
     entity_from_context: bool = False
     group_by: str | None = None
@@ -134,7 +143,8 @@ class Deliverable:
                 "max": "maximum", "median": "median", "count": "count"}.get(self.stat or "", self.stat or "")
         return {
             "summary": "Summary of the dataset",
-            "stat": f"{stat.capitalize()} of {m or 'the measures'}" + (f" for {who}" if who else ""),
+            "stat": (f"Number of {('distinct ' + str(self.counted)) if self.counted else 'records'}" if self.stat == "count"
+                     else f"{stat.capitalize()} of {m or 'the measures'}") + (f" for {who}" if who else ""),
             "ranking": f"{'Top' if self.order_dir == 'desc' else 'Bottom'} {self.top or ''} {self.group_by or ''} by {m}".replace("  ", " "),
             "breakdown": f"{m} by {self.group_by}" + (f" for {who}" if who else ""),
             "series": f"{m} per {self.period_label()}" + (f" for {who}" if who else ""),
@@ -263,6 +273,33 @@ def _operator_column_mention(column: str, text: str) -> bool:
     pattern = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", re.I)
     matches = list(pattern.finditer(text))
     return bool(matches) and all(any(m.start() >= a and m.end() <= b for a, b in spans) for m in matches)
+def _named_whole(c, low: str) -> bool:
+    """The clause names column c as whole words (patient_bill / "patient bill"); never as part of a longer word -- the
+    column "age" is not named by "average", "rate" not by "separate"."""
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(f)}(?![a-z0-9])", low)
+               for f in {str(c).lower(), str(c).lower().replace("_", " ")} if f)
+
+
+def plan_mismatch(d, df: pd.DataFrame, prof: dict) -> str | None:
+    """Checked before a part is computed, whichever reader built it (rules or the model decomposer): the plan must
+    compute what its clause asks. A measure the clause does not name, or a grouping the clause names ("compare with
+    other departments", "by department") that the plan leaves out, would answer a different question -- the part is
+    returned for clarification instead. None when the plan matches its clause."""
+    if d.kind not in ("stat", "breakdown", "ranking") or not d.clause:
+        return None
+    low = d.clause.lower()
+    named = measures_in(d.clause, df, prof)
+    if named:
+        extra = [m for m in d.measures if m not in named]
+        if extra:
+            return (f"“{d.clause.strip()}” names {', '.join(f'`{m}`' for m in named)}, but the plan also used "
+                    f"{', '.join(f'`{m}`' for m in extra)}, which it does not ask about; nothing was substituted")
+    group = _group_col(d.clause, df, prof, exclude=tuple(d.entities))
+    if group and d.kind == "stat" and not d.group_by and not d.entities:
+        return (f"“{d.clause.strip()}” compares across `{group}`, but the plan computed one figure over all records; "
+                f"ask for it per {str(group).replace('_', ' ')} (for example: average {', '.join(d.measures[:1]) or 'value'} "
+                f"by {str(group).replace('_', ' ')})")
+    return None
 
 
 def measures_in(text: str, df: pd.DataFrame, prof: dict) -> list:
@@ -309,11 +346,38 @@ def measures_in(text: str, df: pd.DataFrame, prof: dict) -> list:
         toks = {_stem(t) for t in _tokens(c)} - generic
         if not toks:
             continue
+        exact = _named_whole(c, low)
         overlap = len(toks & words) / len(toks)
         shared = toks & words
         if overlap >= 0.99 or (len(toks) >= 2 and overlap >= 0.5 and len(shared) >= 2):
             hits.append((-overlap, -len(shared), prof["measures"].index(c), c))
-    return [c for *_, c in sorted(hits)]
+    if hits:
+        return [c for *_, c in sorted(hits)]
+    return _distinctive_measure(low, df, prof)
+
+
+def _distinctive_measure(low: str, df: pd.DataFrame, prof: dict) -> list:
+    """A word that names exactly ONE measure column ("bill" for total_bill_inr, "fuel" for fuel_litres) -- the same
+    rule the structured reading uses (intent.py). A word several measures share ("cost" for labour_cost and
+    fuel_cost) names none of them: the caller asks instead of picking one or using them all. Stop words,
+    statistic words, units and words that name an entity ("company") never ground a measure."""
+    from app.analyst.schema_profile import entity_column
+    measures = [c for c in prof["measures"] if not _code_named(c)
+                and (prof.get("roles") or {}).get(c, {}).get("role") not in ("identifier", "year")]
+    generic = _STOP | {"num", "no", "number", "count", "pct", "rate", "id", "value", "values", "amount", "inr",
+                       "usd", "eur", "gbp", "qty", "col", "column", "field"}
+    found = []
+    for w in dict.fromkeys(re.findall(r"[a-z]+", low)):
+        if len(w) <= 2 or w in generic:
+            continue
+        hits = [c for c in measures if _stem(w) in {_stem(t) for t in _tokens(c)} - generic]
+        if len(hits) != 1:
+            continue                      # no column, or several: never a guess
+        if entity_column(df, w) is not None:
+            continue                      # "company" names the companies, not Company_Age
+        found.append(hits[0])
+    found = list(dict.fromkeys(found))
+    return found if len(found) == 1 else []
 
 
 def _unit_measure(unit: str | None, text: str, df, prof) -> str | None:
@@ -403,7 +467,8 @@ def _group_col(text: str, df: pd.DataFrame, prof: dict, exclude=()) -> str | Non
             continue
         name = str(c).lower().replace("_", " ")
         stems = {_stem(t) for t in _tokens(c)}
-        if re.search(rf"\b(?:by|per|for each|each|across|among|of all|which)\s+(?:the\s+)?{re.escape(name)}s?\b", low) or \
+        if re.search(rf"\b(?:by|per|for each|each|across|among|of all|which|other|all|every|all other)\s+(?:the\s+)?"
+                     rf"{re.escape(name)}s?\b", low) or \
                 (stems and stems <= {_stem(w) for w in re.findall(r"[a-z]+", low)} and _RANK.search(low)):
             return c
     return None
@@ -417,6 +482,49 @@ def _people_col(df, prof) -> str | None:
                                                          r"customer|student|driver|nurse|doctor", str(c), re.I):
             return c
     return None
+
+
+_COMPARE = re.compile(r"\b(?:compare|compares|compared|comparing|comparison|versus|vs\.?)\b", re.I)
+
+
+def _named_group(seg: str, df: pd.DataFrame, prof: dict, exclude=()) -> str | None:
+    """A category column the clause names by itself ("compare regions" -> region): every word of its name appears."""
+    words = {_stem(w) for w in re.findall(r"[a-z]+", seg.lower())}
+    cands = [c for c in df.columns if c not in exclude and kind_of(df[c]) == "categorical" and not _code_named(c)
+             and 2 <= df[c].nunique() <= 200 and (prof.get("roles") or {}).get(c, {}).get("role") != "identifier"
+             and {_stem(t) for t in _tokens(c)} and {_stem(t) for t in _tokens(c)} <= words]
+    return sorted(cands, key=lambda c: -len(str(c)))[0] if cands else None
+
+
+def _which_measure(what: str, prof: dict, stray: list) -> str:
+    opts = [c for c in prof["measures"] if not _code_named(c)
+            and (prof.get("roles") or {}).get(c, {}).get("role") not in ("identifier", "year")][:6]
+    said = f"“{' '.join(stray)}” is not a column, and " if stray else ""
+    return (f"{said}no measure was named to {what}. Which one should I use? Options: "
+            + ", ".join(f"`{c}`" for c in opts) + ". I haven't picked one for you.")
+
+
+_COUNT_Q = re.compile(r"\b(?:how many|number of|count of|count the|count)\b", re.I)
+
+
+def _count_deliverable(seg: str, df: pd.DataFrame) -> tuple[str | None, str | None] | None:
+    """(counted column or None for the records, grouping column or None) for a "how many / number of" clause, read by
+    the structured reading (intent.py) so a count here means exactly what it means everywhere else: "how many
+    patients" counts distinct patient ids when patients repeat across records, the records when each has one id.
+    None when the clause is not a plain count (a total of a tally column, a count of a measure's unit)."""
+    from app.analyst import intent
+    try:
+        r = intent.read(seg, df)
+    except Exception:  # noqa: BLE001 - the reader is best effort
+        return None
+    if r.quantity != "count" or r.measures:
+        return None
+    # a restriction the deliverable cannot carry (a yes/no flag, a threshold, an excluded value, a date window, an
+    # event, a name the data lacks): the count is left to the paths that apply it -- never a count of every record
+    if r.conditions or r.unresolved or r.restrict or r.restrict_not or r.excluded or r.event or r.unmatched \
+            or r.period or r.calendar or r.per or r.denominators or r.share_of or r.relation or r.ambiguous_names:
+        return None
+    return r.counted, r.group
 
 
 # ----------------------------------------------------------------------- extract --
@@ -560,6 +668,17 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
                           f"Which numeric column should I use for the {agg}? Name a column, or ask for all numeric columns." if not ms else None)
                 made.append(add("stat", seg, order, stat=agg, measures=ms, entities=ents, entity_from_context=from_ctx,
                                 output="text", detail=detail))
+        if not stat_hits and not own_meas and not is_rank and not _FORECAST.search(seg) and not _TARGET.search(seg) \
+                and not _PACE.search(seg) and _COUNT_Q.search(seg) and not statement:
+            cd = _count_deliverable(seg, df)
+            if cd is not None:
+                counted, cgroup = cd
+                if cgroup:
+                    made.append(add("breakdown", seg, order, stat="count", counted=counted, entities=ents,
+                                    entity_from_context=from_ctx, group_by=cgroup, output="table"))
+                else:
+                    made.append(add("stat", seg, order, stat="count", counted=counted, entities=ents,
+                                    entity_from_context=from_ctx, output="text"))
         if is_rank and (group or _people_col(df, prof)) and not _TARGET_Q.search(seg):
             rm = _RANK.search(seg)
             n = _num(rm.group(1) or rm.group(2) or "") if (rm.group(1) or rm.group(2)) else None
@@ -570,8 +689,30 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             prev = next((x for x in reversed(out) if x.kind == "breakdown" and x.group_by == gcol), None)
             if agg is None and prev is not None:
                 agg, ms = prev.stat, list(prev.measures)
-            made.append(add("ranking", seg, order, stat=agg, measures=ms[:1], group_by=gcol, top=int(n) if n else None,
-                            order_dir=direction, entities={k: v for k, v in ents.items() if k != gcol}, output="table"))
+            if not ms:
+                # "the highest-performing region" with no measure named or established: which one is asked -- a
+                # ranking is never computed on a guessed column, and never left as an empty "by" ranking
+                made.append(add("clarify", seg, order, group_by=gcol, detail=_which_measure(
+                    f"rank {str(gcol).replace('_', ' ')} by", prof, stray)))
+            else:
+                made.append(add("ranking", seg, order, stat=agg, measures=ms[:1], group_by=gcol, top=int(n) if n else None,
+                                order_dir=direction, entities={k: v for k, v in ents.items() if k != gcol}, output="table"))
+        if _COMPARE.search(seg) and not is_rank and not any(x.kind in ("breakdown", "ranking", "stat") for x in made) \
+                and not _FORECAST.search(seg) and not _TARGET.search(seg):
+            # "compare regions", "compare East and West", "compare sales across regions": a measure per group
+            listed = {k: v for k, v in ents.items() if isinstance(v, list) and len(v) >= 2}
+            gcol = next(iter(listed), None) or group or _named_group(seg, df, prof, exclude=tuple(ents))
+            if gcol is not None:
+                ms = meas or ([] if (stray or named_other) else (ctx_measures or _sole_measure(prof)))
+                agg = next((a for _, a in stat_hits if a in ("avg", "sum", "median")), None)
+                rest = {k: v for k, v in ents.items() if k != gcol}
+                if ms:
+                    made.append(_add("compare", seg, order, stat=agg or "avg", measures=ms[:1], group_by=gcol,
+                                     groups=list(listed.get(gcol) or []), entities=rest, entity_from_context=from_ctx,
+                                     output="table"))
+                else:
+                    made.append(_add("clarify", seg, order, group_by=gcol, detail=_which_measure(
+                        f"compare across {str(gcol).replace('_', ' ')}", prof, stray)))
         wants_target = bool(_TARGET.search(seg) or (t_val is not None and re.search(r"\b(against|versus|vs\.?|compared? "
                                                                                    r"(?:it |this |that )?(?:with|to))\b", low))
                             or (re.search(r"\bmake it\b|\b(?:reach|hit|meet|under|below|above|over|"
@@ -702,7 +843,7 @@ def _merge_duplicates(ds: list[Deliverable]) -> list[Deliverable]:
     the first keeps its place; charts, dependencies and conditions are re-pointed to it."""
     def key(d):
         ents = tuple(sorted((k, str(v)) for k, v in d.entities.items()))
-        return (d.kind, d.stat, tuple(d.measures), ents, d.group_by, tuple(map(str, d.groups)), d.top, d.target,
+        return (d.kind, d.stat, tuple(d.measures), d.counted, ents, d.group_by, tuple(map(str, d.groups)), d.top, d.target,
                 d.date_from, d.date_to,
                 d.horizon if d.kind == "forecast" else None, d.pace_unit)
     keep, alias, seen = [], {}, {}
@@ -751,7 +892,8 @@ def legacy_first(ds: list[Deliverable], message: str) -> bool:
     derived quantity such as "labor cost" is built by the calculation path)."""
     if {d.kind for d in ds} <= STAT_ONLY:
         return True
-    return any(d.kind == "unparsed" or (d.kind not in ("summary", "chart") and not d.measures) for d in ds)
+    return any(d.kind == "unparsed" or (d.kind not in ("summary", "chart") and not d.measures and d.stat != "count")
+               for d in ds)
 
 
 _FOLLOWUP = re.compile(r"^\s*(now|and|also|then|what about|how about|same|instead|ok(?:ay)?,? now)\b|\bbreak it down\b|"
@@ -804,8 +946,11 @@ _FU_TARGET = re.compile(r"\b(?:what if|suppose|and if|with|try|instead of)\b[^?]
 _FU_SAME = re.compile(r"^\s*(?:now\s+|ok,?\s+|and\s+)?(?:do\s+|show\s+)?(?:the\s+)?same\s+(?:thing\s+)?(?:for|with)\s+(.+?)"
                       r"(?:\s+please)?[?.!]*\s*$|^\s*(?:and\s+)?(?:what|how)\s+about\s+(.+?)[?.!]*\s*$|^\s*and\s+(?:for\s+)?(.+?)\?\s*$",
                       re.I)
-_FU_ALL = re.compile(r"\b(everyone|everybody|all of them|overall|whole (?:dataset|table|company)|all \w+ together|"
-                     r"across (?:all|every\w*)|for all)\b", re.I)
+_FU_ALL = re.compile(r"\b(everyone|everybody|all of them|overall|whole (?:dataset|data|table|company)|all \w+ together|"
+                     r"across (?:all|every\w*)|for all|all (?:the )?(?:records|rows|data)|(?:entire|full) (?:dataset|data|table)|"
+                     r"(?:remove|removed|drop|dropped|clear|cleared|lift|without|no|ignore)\s+(?:the\s+|any\s+|that\s+)?"
+                     r"(?:filters?|scope|restriction)|filters?\s+(?:was\s+|is\s+)?(?:removed|dropped|cleared|off)|unfiltered|"
+                     r"not (?:just|only) (?:for )?\w+)\b", re.I)
 _FU_ADD = re.compile(r"\b(variance|median|standard deviation|std|maximum|minimum|total|average|mean)\b[^.?]*\b(as well|too|also)\b|"
                      r"^\s*(?:and|also|now)\s+(?:calculate\s+|give me\s+)?the\s+(variance|median|standard deviation|maximum|"
                      r"minimum|total|average|mean)\b", re.I)

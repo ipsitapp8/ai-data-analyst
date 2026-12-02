@@ -43,6 +43,20 @@ def _column_summary(profile: dict) -> str:
     return ", ".join(f"{c['name']} ({c['kind']})" for c in cols) or "(no columns)"
 
 
+_USAGE_LIMIT_KINDS = ("rate_limited", "quota_exhausted")
+
+
+def _hit_usage_limit(e: Exception) -> bool:
+    """True when the failure is a provider's usage limit. Read from the structured record, never from message text:
+    a ProviderUnavailable carries one {"provider", "kind", "status"} per provider (so it works whichever provider hit
+    the limit, Gemini or not), and a raw SDK error carries its own status code. Text such as a model name that
+    happens to contain "429" is not a rate limit."""
+    for f in getattr(e, "failures", None) or []:
+        if f.get("kind") in _USAGE_LIMIT_KINDS or f.get("status") == 429:
+            return True
+    return any(getattr(e, a, None) == 429 for a in ("status_code", "code"))
+
+
 def triage_node(state: AgentState) -> dict:
     question_id = state["question_id"]
     question = (state.get("question_text") or "").strip()
@@ -77,17 +91,15 @@ User's question: {question!r}
     except Exception as e:  # noqa: BLE001 - a triage outage must not block real questions
         if isinstance(e, runtime.RunAborted) and not isinstance(e, runtime.ProviderUnavailable):
             raise  # cancelled, past deadline or over budget: stop here
-        text = str(e)
-        if "429" in text or "RESOURCE_EXHAUSTED" in text:
+        if _hit_usage_limit(e):
             # Letting this through would spend the remaining quota on a run that
             # is going to die at the planner anyway, with a far uglier error.
             return {
                 "rejected": True,
                 "rejection_reason": (
-                    "The Gemini API quota is exhausted, so no analysis can run right now. "
-                    "Free-tier keys are capped per model per day — wait for the quota to "
-                    "reset, switch GEMINI_MODEL in .env to a model with remaining quota, "
-                    "or enable billing on your Google AI Studio project."
+                    "The AI service has hit its usage limit, so no analysis can run right now. "
+                    "This clears by itself: try again in a few minutes. If it keeps happening, the "
+                    "site's AI quota needs to be raised by whoever runs this deployment."
                 ),
                 "suggestions": [],
             }
