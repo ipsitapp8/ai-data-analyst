@@ -737,18 +737,24 @@ def triage_hits_the_usage_limit(hybrid):
                                                             {"code": "rate_limit_exceeded"}) for _ in range(2)])
 
 
-def test_finding_triage_shows_its_usage_limit_rejection_while_gemini_is_in_its_chain(client, ws, hybrid, monkeypatch):
+def usage_limit_is_told(r):
+    """The run fails honestly (it is never "rejected" as unanalysable) and says why, from the structured failures."""
+    error = (r.status["error"] or "").lower()
+    assert r.state == "failed" and r.status["status"] == "failed" and r.status["job"]["failure_class"] == "provider_unavailable"
+    assert "usage limit" in error or "usage quota" in error, error
+
+
+def test_finding_triage_shows_its_usage_limit_while_gemini_is_in_its_chain(client, ws, hybrid, monkeypatch):
     """Control for the finding below. Gemini's failure text carries its own "429 RESOURCE_EXHAUSTED", which Triage's
     string match (agents/triage.py) recognises: the question is rejected with the friendly usage-limit message."""
     no_gemini_retries(monkeypatch)
     hybrid.serve("gemini", "submit_triage", gemini_error(429, "RESOURCE_EXHAUSTED"))
     triage_hits_the_usage_limit(hybrid)
     r = run(client, ws)
-    assert r.state == "succeeded" and r.status["status"] == "rejected"
-    assert TRIAGE_USAGE_LIMIT in r.status["error"]
+    usage_limit_is_told(r)
 
 
-def test_triage_rejects_with_its_usage_limit_message_when_gemini_is_absent_from_its_chain(client, ws, hybrid,
+def test_triage_reports_its_usage_limit_when_gemini_is_absent_from_its_chain(client, ws, hybrid,
                                                                                          monkeypatch):
     """Regression (was a finding): Triage used to find a usage limit by searching str(error) for "429", which only
     Gemini's own error text contained, so a 429 from Groq / NVIDIA / OpenRouter failed the run. It now reads the
@@ -756,7 +762,7 @@ def test_triage_rejects_with_its_usage_limit_message_when_gemini_is_absent_from_
     set_route(monkeypatch, "triage", "groq,nvidia,openrouter")
     triage_hits_the_usage_limit(hybrid)
     r = run(client, ws)
-    assert r.state == "succeeded" and r.status["status"] == "rejected" and TRIAGE_USAGE_LIMIT in r.status["error"]
+    usage_limit_is_told(r)
     assert hybrid.calls("gemini") == [] and len(hybrid.calls("groq")) == 2
 
 
@@ -765,7 +771,7 @@ def test_triage_a_single_non_gemini_429_is_enough(client, ws, hybrid, monkeypatc
     set_route(monkeypatch, "triage", "groq")
     hybrid.serve("groq", "submit_triage", *[oai_error(openai.RateLimitError, 429) for _ in range(2)])
     r = run(client, ws)
-    assert r.status["status"] == "rejected" and TRIAGE_USAGE_LIMIT in r.status["error"]
+    usage_limit_is_told(r)
 
 
 def test_triage_an_ordinary_provider_failure_is_not_a_usage_limit(client, ws, hybrid, monkeypatch):

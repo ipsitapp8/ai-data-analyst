@@ -703,14 +703,24 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             listed = {k: v for k, v in ents.items() if isinstance(v, list) and len(v) >= 2}
             gcol = next(iter(listed), None) or group or _named_group(seg, df, prof, exclude=tuple(ents))
             if gcol is not None:
-                ms = meas or ([] if (stray or named_other) else (ctx_measures or _sole_measure(prof)))
+                # the words after "versus" name the other group ("happy hour days versus ordinary days"), not a measure
+                labels = set(re.findall(r"[a-z]+", re.split(r"\b(?:versus|vs\.?|against|than)\b", low, maxsplit=1)[1])) \
+                    if re.search(r"\b(?:versus|vs\.?|against|than)\b", low) else set()
+                not_labels = [w for w in stray if w not in labels]
+                other = [c for c in named_other if c != gcol]
+                ms = meas or ([] if (not_labels or other) else (ctx_measures or _sole_measure(prof)))
+                # no measure here, but another clause of the message names one ("... how does the average cheque
+                # compare?"): that clause answers the comparison, so this one asks nothing and adds nothing
+                said = measures_in(message, df, prof)
+                if not ms and len(said) == 1 and not not_labels and not other:
+                    gcol = None
                 agg = next((a for _, a in stat_hits if a in ("avg", "sum", "median")), None)
                 rest = {k: v for k, v in ents.items() if k != gcol}
                 if ms:
                     made.append(_add("compare", seg, order, stat=agg or "avg", measures=ms[:1], group_by=gcol,
                                      groups=list(listed.get(gcol) or []), entities=rest, entity_from_context=from_ctx,
                                      output="table"))
-                else:
+                elif gcol is not None:
                     made.append(_add("clarify", seg, order, group_by=gcol, detail=_which_measure(
                         f"compare across {str(gcol).replace('_', ' ')}", prof, stray)))
         wants_target = bool(_TARGET.search(seg) or (t_val is not None and re.search(r"\b(against|versus|vs\.?|compared? "

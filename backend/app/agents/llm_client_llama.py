@@ -177,6 +177,8 @@ def call_tool(
                                       fallback=_fallback)
                 return args
             problem = f"Llama's '{tool_name}' reply was unusable: {bad}"
+            # `bad` names the missing field or the JSON fault, never any of the reply's content.
+            log.warning("llama unusable reply tool=%s reason=%s", tool_name, bad)
             break
 
     runtime.note_llm_call(config.BACKUP_PROVIDER, config.LLAMA_MODEL, tool_name, tokens_in, tokens_out, elapsed_ms,

@@ -60,8 +60,11 @@ GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS = int(os.getenv("GEMINI_RATE_LIMIT_MAX_WAIT_S
 # ten seconds Gemini requires. The default is well under INVESTIGATION_MODEL_WAIT_SECONDS, so that a request that hangs
 # is given up on while there is still time to ask the backup provider.
 LLM_REQUEST_TIMEOUT_SECONDS = max(10, int(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "45")))
-# Retries of one request to the backup provider (429, 5xx, connection errors), with growing waits.
-LLAMA_RETRIES = max(0, int(os.getenv("LLAMA_RETRIES", "2")))
+# After a provider reports its usage limit (or fails twice in a row) it is left alone for this long, so later steps
+# and later runs do not spend quota and minutes asking again. 0 turns this off.
+LLM_COOLDOWN_SECONDS = int(os.getenv("LLM_COOLDOWN_SECONDS", "60"))
+# The longer pause when the exhausted limit is a daily one (or zero): asking again within minutes cannot succeed.
+LLM_QUOTA_COOLDOWN_SECONDS = int(os.getenv("LLM_QUOTA_COOLDOWN_SECONDS", "900"))
 
 # --- Llama (Critic only) ---
 # A second, different model family for the Critic's independent verification --
@@ -297,8 +300,8 @@ LLM_FALLBACK_RESERVE_SECONDS = float(os.getenv("LLM_FALLBACK_RESERVE_SECONDS", "
 LLM_BREAKER_FAILURES = int(os.getenv("LLM_BREAKER_FAILURES", "5"))
 LLM_BREAKER_WINDOW_SECONDS = float(os.getenv("LLM_BREAKER_WINDOW_SECONDS", "30"))
 LLM_BREAKER_COOLDOWN_SECONDS = float(os.getenv("LLM_BREAKER_COOLDOWN_SECONDS", "30"))
-# An exhausted quota opens the circuit at once, for the provider's Retry-After or this long; never retried in a loop.
-LLM_QUOTA_COOLDOWN_SECONDS = float(os.getenv("LLM_QUOTA_COOLDOWN_SECONDS", "300"))
+# (LLM_QUOTA_COOLDOWN_SECONDS, defined once above, is also how long an exhausted quota opens this circuit when the
+# provider gives no Retry-After.)
 # A 429 asking to wait longer than this is treated as an exhausted quota rather than a short burst limit.
 LLM_QUOTA_RETRY_AFTER_SECONDS = float(os.getenv("LLM_QUOTA_RETRY_AFTER_SECONDS", "120"))
 # A provider that refused its API key is skipped for this long (not a circuit failure: a key does not fix itself).

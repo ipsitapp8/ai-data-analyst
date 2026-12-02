@@ -17,7 +17,7 @@ from google import genai
 from google.genai import errors, types
 
 from app import config, llm_gateway, runtime
-from app.agents import llm_client_llama
+from app.agents import breaker, llm_client_llama
 
 logger = logging.getLogger(__name__)
 
@@ -84,17 +84,47 @@ def _retry_delay_seconds(error: errors.ClientError, attempt: int) -> float:
                 match = re.match(r"([\d.]+)", str(item.get("retryDelay", "")))
                 if match:
                     return min(float(match.group(1)), config.GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS)
-    default = _DEFAULT_BACKOFF_SECONDS[min(attempt, len(_DEFAULT_BACKOFF_SECONDS) - 1)]
+    default = _DEFAULT_BACKOFF_SECONDS[min(attempt, len(_DEFAULT_BACKOFF_SECONDS) - 1)] * _jitter()
     return min(default, config.GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS)
 
-def _quota_spent_for_the_day(error: BaseException) -> bool:
-    """A 429 for a daily allowance. It does not clear in the seconds a retry waits, so retrying only delays the run."""
+
+# Quota names are provider identifiers ("GenerateRequestsPerDayPerProjectPerModel-FreeTier"); anything else is dropped.
+_QUOTA_ID = re.compile(r"[A-Za-z0-9_.\-]{1,120}")
+
+
+def _error_details(error: BaseException) -> list[dict]:
     details = getattr(error, "details", None)
     body = details.get("error", details) if isinstance(details, dict) else None
     items = body.get("details") if isinstance(body, dict) else None
-    return any("PerDay" in str(v.get("quotaId", "")) for item in (items or []) if isinstance(item, dict)
-               for v in (item.get("violations") or []) if isinstance(v, dict))
+    return [i for i in (items or []) if isinstance(i, dict)]
 
+
+def quota_violations(error: BaseException) -> list[tuple[str, str]]:
+    """[(quota id, limit)] a 429 names. Identifiers and numbers only, never the error's message."""
+    out = []
+    for item in _error_details(error):
+        if str(item.get("@type", "")).endswith("QuotaFailure"):
+            for v in item.get("violations") or []:
+                name, limit = str(v.get("quotaId", "")), str(v.get("quotaValue", ""))
+                if _QUOTA_ID.fullmatch(name):
+                    out.append((name, limit if limit.isdigit() else "?"))
+    return out[:5]
+
+
+def quota_exhausted(error: BaseException) -> bool:
+    """A limit that waiting a few seconds cannot clear: a daily quota, or a quota of zero (the plan does not include
+    this model)."""
+    return any("perday" in name.lower() or limit == "0" for name, limit in quota_violations(error))
+
+
+def _provider_wait(error: BaseException) -> float | None:
+    """How long the provider itself asked us to wait, uncapped."""
+    for item in _error_details(error):
+        if str(item.get("@type", "")).endswith("RetryInfo"):
+            match = re.match(r"([\d.]+)", str(item.get("retryDelay", "")))
+            if match:
+                return float(match.group(1))
+    return _retry_after_seconds(error)
 
 _client: genai.Client | None = None
 
@@ -308,6 +338,32 @@ def log_provider_event(provider: str, tool_name: str, failure: dict, *, attempt:
     runtime.record_event("provider", f"{provider}:{failure['kind']}", detail)
 
 
+def _hold(provider: str, model: str, error: BaseException) -> None:
+    """After a call has failed for good, keep the provider on hold if the failure calls for it, and say so in the log."""
+    failure = classify_failure(error)
+    exhausted = failure["kind"] == "rate_limited" and quota_exhausted(error)
+    for name, limit in quota_violations(error):
+        logger.warning("provider_quota provider=%s model=%s quota_id=%s limit=%s", provider, model, name, limit)
+    if failure["kind"] != "rate_limited":
+        return  # transient faults (overloaded, 5xx, network) are the gateway circuit's to count (llm_gateway.CircuitBreaker)
+    seconds = breaker.failed(provider, model, failure, retry_after=_provider_wait(error), quota_exhausted=exhausted)
+    if seconds:
+        logger.warning("provider_hold provider=%s model=%s kind=%s seconds=%.0f quota_exhausted=%s", provider, model,
+                       failure["kind"], seconds, exhausted)
+
+
+def _on_hold(provider: str, model: str, tool_name: str) -> dict | None:
+    """The failure record for a provider that is on hold (no request is made), else None."""
+    held = breaker.blocked(provider, model)
+    if held is None:
+        return None
+    failure = {"kind": held["kind"], "category": "cooling_down", "status": held["status"], "finish_reasons": None,
+               "retryable": False, "provider_status": STATUS_UNSPECIFIED}
+    log_provider_event(provider, tool_name, failure, attempt=0, max_attempts=0, action="skipped_cooling_down",
+                       model=model)
+    return {"provider": provider, "kind": held["kind"], "status": held["status"], "model": model}
+
+
 def _thinking_config():
     """Gemini 3 models spend part of max_output_tokens on internal "thinking". With the small limits used for structured
     answers (a triage verdict, a plan) that budget runs out before the answer is written (finish_reason MAX_TOKENS), so the
@@ -458,6 +514,7 @@ def call_tool(
 
     # Llama (Groq) first when it is the configured primary; Gemini then becomes the backup below.
     llama_tried = False
+    held_llama = None
     if config.LLM_PRIMARY == "llama" and config.LLAMA_API_KEY:
         llama_tried = True
         out = _try_llama(kwargs, deadline, failures, reasons, call_kwargs={},
@@ -484,6 +541,9 @@ def call_tool(
     elif not config.LLM_FAILOVER_ENABLED and config.GEMINI_API_KEY:
         failures.append("llama: failover disabled (LLM_FAILOVER_ENABLED=false)")
         reasons.append(_not_tried("llama", "disabled"))
+    elif config.LLAMA_API_KEY and (held_llama := _on_hold("llama", config.LLAMA_MODEL, tool_name)):
+        failures.append(f"llama({config.LLAMA_MODEL}): on hold after a recent failure")
+        reasons.append(held_llama)
     elif config.LLAMA_API_KEY:
         served_as_fallback = bool(config.GEMINI_API_KEY)
         out = _try_llama(kwargs, deadline, failures, reasons, call_kwargs={"_fallback": served_as_fallback},
@@ -520,12 +580,20 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
     tries = config.GEMINI_RATE_LIMIT_RETRIES + 1
     attempt = 0
     malformed_retries = 0
+    last_error: BaseException | None = None      # the failure that preceded a circuit that then refused the retry
+    held = _on_hold("gemini", config.GEMINI_MODEL, tool_name)      # the cooldown after a usage limit (agents/breaker.py)
+    if held:
+        failures.append(f"gemini({config.GEMINI_MODEL}): on hold after a recent failure")
+        reasons.append(held)
+        return _NOT_SERVED
     while True:
         # wait out a running Retry-After only when Gemini is the last provider that can take the step
         why = llm_gateway.admit("gemini", deadline, wait_ok=wait_ok)
         if why is not None:
             # circuit open, rate limit still in force, or no time left: not called at all
             llm_gateway.note_skipped("gemini", why)
+            if last_error is not None:
+                _hold("gemini", config.GEMINI_MODEL, last_error)      # the circuit opened on this call's own failures
             failures.append(f"gemini({config.GEMINI_MODEL}): not called ({why.replace('_', ' ')})")
             reasons.append({"provider": "gemini", "kind": why, "status": None, "model": config.GEMINI_MODEL})
             log_provider_event("gemini", tool_name, _skip_failure(why), attempt=attempt, max_attempts=tries,
@@ -536,11 +604,13 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
             with llm_gateway.attempt_timeout(deadline.attempt_timeout(config.GEMINI_REQUEST_TIMEOUT_SECONDS)):
                 out = call_tool_gemini(**kwargs)
             llm_gateway.note_success("gemini", _elapsed_ms(started), fallback=fallback)
+            breaker.succeeded("gemini", config.GEMINI_MODEL)
             return out
         except runtime.RunAborted:
             llm_gateway.breaker("gemini").release()
             raise  # cancelled / over budget: not a provider failure, never fail over
         except errors.ClientError as e:
+            last_error = e
             failure = classify_failure(e)
             kind = llm_gateway.note_failure("gemini", e, _elapsed_ms(started))
             # a burst limit is retried, inside the budget; an exhausted quota never is
@@ -558,8 +628,10 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
             log_provider_event("gemini", tool_name, failure, attempt=attempt + 1, max_attempts=tries,
                                action=next_step, error_type=type(e).__name__, model=config.GEMINI_MODEL,
                                elapsed_ms=_elapsed_ms(started))
+            _hold("gemini", config.GEMINI_MODEL, e)
             break
         except errors.ServerError as e:
+            last_error = e
             # Transient 5xx: the provider's side, and usually brief. Retried with spaced,
             # jittered waits inside the same attempt bound as rate limits (one counter for
             # both, so a call never makes more than `tries` requests whatever the mix).
@@ -579,8 +651,10 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
             log_provider_event("gemini", tool_name, failure, attempt=attempt + 1, max_attempts=tries,
                                action=next_step, error_type=type(e).__name__, model=config.GEMINI_MODEL,
                                elapsed_ms=_elapsed_ms(started))
+            _hold("gemini", config.GEMINI_MODEL, e)
             break
         except Exception as e:  # noqa: BLE001 - any other Gemini failure should try the backup
+            last_error = e
             # MalformedOutput: the model answered without the required structured output. A transient
             # kind (empty reply, prose, a malformed call) gets a bounded retry on Gemini first; anything
             # else, or once that is used up, hands the step to the backup provider. A timeout is not
@@ -601,6 +675,7 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
             log_provider_event("gemini", tool_name, classify_failure(e), attempt=attempt + 1, max_attempts=tries,
                                action=next_step, error_type=type(e).__name__, model=config.GEMINI_MODEL,
                                elapsed_ms=_elapsed_ms(started))
+            _hold("gemini", config.GEMINI_MODEL, e)
             break
     return _NOT_SERVED
 
@@ -623,12 +698,19 @@ def _try_llama(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[st
     Returns the tool arguments, or _NOT_SERVED after recording why."""
     tool_name = kwargs["tool_name"]
     attempts = 1 + max(0, config.LLAMA_TRANSIENT_RETRIES)
+    held = _on_hold("llama", config.LLAMA_MODEL, tool_name)        # the cooldown after a usage limit (agents/breaker.py)
+    if held:
+        failures.append(f"llama({config.LLAMA_MODEL}): on hold after a recent failure")
+        reasons.append(held)
+        return _NOT_SERVED
     for attempt in range(1, attempts + 1):
         started = time.monotonic()
         try:
-            return llm_gateway.guarded("llama", lambda: llm_client_llama.call_tool(**kwargs, **call_kwargs),
-                                       deadline=deadline, timeout=config.LLAMA_REQUEST_TIMEOUT_SECONDS, fallback=fallback,
-                                       wait_ok=wait_ok)
+            out = llm_gateway.guarded("llama", lambda: llm_client_llama.call_tool(**kwargs, **call_kwargs),
+                                      deadline=deadline, timeout=config.LLAMA_REQUEST_TIMEOUT_SECONDS, fallback=fallback,
+                                      wait_ok=wait_ok)
+            breaker.succeeded("llama", config.LLAMA_MODEL)
+            return out
         except runtime.RunAborted:
             raise
         except llm_gateway.ProviderError as e:      # not called: circuit open, rate limited, or out of time
@@ -654,6 +736,7 @@ def _try_llama(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[st
             log_provider_event("llama", tool_name, classify_failure(e), attempt=attempt, max_attempts=attempts,
                                action=give_up_action, error_type=type(e).__name__, model=config.LLAMA_MODEL,
                                elapsed_ms=_elapsed_ms(started))
+            _hold("llama", config.LLAMA_MODEL, e)
             return _NOT_SERVED
     return _NOT_SERVED
 

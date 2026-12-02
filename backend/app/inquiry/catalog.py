@@ -764,4 +764,3 @@ def series_columns(catalog: Catalog) -> list[str]:
     """The largest numbered series, if there is one."""
     found = numbered_series(catalog)
     return found[0] if found else []
-
