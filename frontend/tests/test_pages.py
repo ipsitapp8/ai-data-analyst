@@ -195,6 +195,13 @@ def test_copilot_page_renders_history_and_sends_a_message(api, ws):
     assert len(at.chat_message) == 6
 
 
+def test_copilot_page_says_whether_a_model_or_the_rules_read_each_message(api, ws):
+    sid = api.post("/api/copilot/sessions", json={"dataset_id": ws["ds"]}, headers=ws["h"]).json()["id"]
+    api.post(f"/api/copilot/sessions/{sid}/messages", json={"message": "total revenue by region"}, headers=ws["h"])
+    text = text_of(healthy(page("19_Drilldown_Sessions.py", ws, copilot_session_id=sid)))
+    assert "Read by Silt's own rules; no AI model was used." in text and "interpreted by an AI model" not in text
+
+
 def test_copilot_page_empty_and_stale_states(api, ws):
     at = healthy(page("19_Drilldown_Sessions.py", ws))
     assert "No sessions yet" in text_of(at) and "Pick or start a session" in text_of(at)

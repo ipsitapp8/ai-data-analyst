@@ -71,7 +71,7 @@ def column_role(df: pd.DataFrame, c) -> dict:
     if k == "numeric":
         x = pd.to_numeric(v, errors="coerce").dropna()
         integral = bool((x == x.round()).all())
-        if integral and x.between(1800, 2100).all() and (t & {"year", "yr", "fy", "season"} or nu <= 60):
+        if integral and x.between(1800, 2100).all() and (t & {"year", "yr", "fy", "season"} or (nu <= 60 and not _code_named(c))):   # customer_id 2000-2059 is a label, not years
             return {"column": c, "role": "year", "confidence": 0.9 if t & {"year", "yr"} else 0.6,
                     "evidence": ["integers within 1800–2100"]}
         countish = bool(t & {"n", "num", "count", "qty", "quantity", "items", "units", "total", "visits", "calls"})
@@ -152,9 +152,13 @@ def _code_named(c) -> bool:
 _LEVEL_TOKENS = {"rate", "rates", "pct", "percent", "percentage", "ratio", "share", "margin", "score", "scores",
                  "rating", "ratings", "price", "avg", "average", "mean", "median", "age", "temperature", "temp", "csat",
                  "nps", "satisfaction", "grade", "rank", "ranking", "latitude", "longitude", "lat", "lon", "lng",
-                 "index", "probability", "likelihood", "proportion"}
+                 "index", "probability", "likelihood", "proportion", "yield", "occupancy", "adr", "density", "speed",
+                 "humidity", "rainfall", "bmi", "height", "pressure", "ph"}
 _FN_WORD = {"sum": "total", "mean": "average", "avg": "average", "median": "median", "min": "minimum", "max": "maximum",
             "std": "standard deviation", "var": "variance"}
+
+
+_RATES_OF_CHANGE = {"daily return", "drawdown"}       # worked out per record (app.inquiry.measures): never summed
 
 
 def additive(df: pd.DataFrame, c, role: dict | None = None) -> bool:
@@ -166,6 +170,11 @@ def additive(df: pd.DataFrame, c, role: dict | None = None) -> bool:
         return False
     # judged from the name: values alone (numbers between 0 and 1, a column unique per row) do not make a total
     # meaningless
+    if str(c) in _RATES_OF_CHANGE or "%" in str(c):
+        return False
+    if _tokens(c) & {"open", "high", "low", "close"} and \
+            len({"open", "high", "low", "close"} & {t for name in df.columns for t in _tokens(name)}) >= 2:
+        return False                                     # a price history: prices are not added up over days
     return not (_tokens(c) & _LEVEL_TOKENS)
 
 
@@ -182,6 +191,12 @@ def aggregation_problem(df: pd.DataFrame, c, fn: str, role: dict | None = None) 
     if role["role"] == "identifier" and kind_of(df[c]) == "numeric" and _code_named(c):
         return (f"`{c}` identifies records (an identifier or code written in digits), so its {word} is not a quantity. "
                 f"I can count its distinct values ({int(df[c].nunique()):,}), count records, or filter and group by it.")
+    if kind_of(df[c]) == "numeric" and role["role"] not in ("flag", "year"):
+        from app import column_scale  # noqa: PLC0415
+        scale = column_scale.classify(df, c, role)
+        if scale is not None and scale.kind == column_scale.CODE:
+            return (f"`{c}` holds category codes ({scale.reason}), so its {word} is not a quantity. I can count the records "
+                    "for each code, or filter and group by it.")
     if fn == "sum" and role["role"] != "flag" and kind_of(df[c]) == "numeric" and not additive(df, c, role):
         return (f"`{c}` is a per-record level (a rate, price, score or percentage), so adding it up over records gives "
                 f"no meaningful total. I can give its average, median, minimum or maximum instead"
@@ -193,6 +208,7 @@ def aggregation_problem(df: pd.DataFrame, c, fn: str, role: dict | None = None) 
 def measure_options(df: pd.DataFrame, limit: int = 8) -> list:
     """Columns to offer when Silt asks "which value?": numbers that measure something -- never an identifier or code,
     a year, a yes/no flag, a constant or a clock time. (Identifiers stay available for counting and grouping.)"""
+    from app import column_scale  # noqa: PLC0415
     from app.analyst.ml import _is_identifier  # noqa: PLC0415
     out = []
     for c in df.columns:
@@ -200,6 +216,8 @@ def measure_options(df: pd.DataFrame, limit: int = 8) -> list:
             continue
         r = column_role(df, c)
         if r["role"] in ("identifier", "year", "flag", "constant", "time_of_day") or _is_identifier(str(c), df[c]):
+            continue
+        if column_scale.classify(df, c, r).kind == column_scale.CODE:
             continue
         out.append(c)
     return out[:limit]

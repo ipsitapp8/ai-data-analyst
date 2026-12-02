@@ -72,7 +72,11 @@ ACTIONS_TOOL_SCHEMA = {
 ACTIONS_SYSTEM = (
     "You translate one user message into operations on an analytical state (metric, filters, group-by). "
     "Use ONLY the listed operations and ONLY the column names given. Never answer the question yourself and "
-    "never invent a column, a value or a number. If the message is not one of these operations, set cannot_map."
+    "never invent a column, a value or a number. If the message is not one of these operations, set cannot_map. "
+    "A metric formula is always an aggregation over a column, never a bare column name: sum(col), avg(col), median(col), "
+    "count(), count_distinct(col), or a ratio of aggregations such as sum(profit)/sum(revenue). 'How much' or 'overall' "
+    "means sum(col); 'typical' or 'average' means avg(col). A column of category codes or identifiers (a name ending in "
+    "_code, _id, _no) is never summed or averaged: count_distinct(col) it, or group by it."
 )
 
 
@@ -1132,7 +1136,8 @@ def interpret_with_model(message: str, state: dict, profile: dict) -> dict:
             if raw.get(key) not in (None, ""):
                 op[key] = raw[key]
         ops.append(op)
-    return {"operations": ops, "interpreted_by": "model"}
+    # which provider served the call (Gemini, or the backup when Gemini could not), so a reply never implies the wrong one
+    return {"operations": ops, "interpreted_by": "model", "provider": llm_client.LAST_PROVIDER}
 
 
 # -------------------------------------------------------------------- state --
@@ -1510,6 +1515,8 @@ def handle_message(db: Session, session: CopilotSession, message: str, allow_mod
         db.rollback()
         _add_turn(db, session, "user", message)
         return reply(f"I did not change anything: {e}.", action={"status": "invalid_operation", "operations": operations,
+                                                                  "interpreted_by": interpreted.get("interpreted_by", "rules"),
+                                                                  **({"provider": interpreted["provider"]} if interpreted.get("provider") else {}),
                                                                   "interpretation": interp})
     session.state_json = new_state
     stale = latest is not None and latest.id != version.id
@@ -1517,6 +1524,7 @@ def handle_message(db: Session, session: CopilotSession, message: str, allow_mod
                   f"is still on version {version.version_number}. Say \"use latest data\" to switch.") if stale else ""
     action = {"status": "applied", "operations": operations, "decisions": notes + decisions,
               "interpreted_by": interpreted.get("interpreted_by", "rules"), "state": new_state,
+              **({"provider": interpreted["provider"]} if interpreted.get("provider") else {}),
               "interpretation": interp}
     if not new_state.get("formula"):
         return reply(" ".join(notes + decisions) + " No metric is selected yet, so there is nothing to compute. "

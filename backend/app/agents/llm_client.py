@@ -61,6 +61,19 @@ def _server_retry_delay_seconds(error: BaseException, attempt: int) -> float:
     return min(wait, runtime.remaining_seconds(wait))
 
 
+def _request_timeout_ms() -> int:
+    """The limit for one request: the configured one, or what is left of the run when that is less."""
+    left = runtime.remaining_seconds(config.LLM_REQUEST_TIMEOUT_SECONDS)
+    return int(max(10.0, min(float(config.LLM_REQUEST_TIMEOUT_SECONDS), left)) * 1000)
+
+
+def _never_reached(error: BaseException) -> bool:
+    """The request did not get through (refused, reset, DNS), so sending it again costs nothing but the wait. A request
+    that timed out while being answered is not this: repeating it would double a wait that was already too long."""
+    name = type(error).__name__
+    return any(w in name for w in ("ConnectError", "ConnectTimeout", "ConnectionError", "RemoteProtocolError", "ReadError"))
+
+
 def _retry_delay_seconds(error: errors.ClientError, attempt: int) -> float:
     """How long to wait before retrying a 429, preferring the server's own RetryInfo."""
     details = getattr(error, "details", None)
@@ -74,6 +87,31 @@ def _retry_delay_seconds(error: errors.ClientError, attempt: int) -> float:
     default = _DEFAULT_BACKOFF_SECONDS[min(attempt, len(_DEFAULT_BACKOFF_SECONDS) - 1)]
     return min(default, config.GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS)
 
+def _quota_spent_for_the_day(error: BaseException) -> bool:
+    """A 429 for a daily allowance. It does not clear in the seconds a retry waits, so retrying only delays the run."""
+    details = getattr(error, "details", None)
+    body = details.get("error", details) if isinstance(details, dict) else None
+    items = body.get("details") if isinstance(body, dict) else None
+    return any("PerDay" in str(v.get("quotaId", "")) for item in (items or []) if isinstance(item, dict)
+               for v in (item.get("violations") or []) if isinstance(v, dict))
+
+
+# A daily allowance that is spent stays spent for hours, so once Gemini says so the next calls go straight to the backup
+# instead of each sending one more request that is certain to fail. Rechecked after this long (the allowance resets
+# daily); a per-minute limit is not remembered, its retry wait is short.
+GEMINI_DAILY_QUOTA_RECHECK_SECONDS = 1800
+_gemini_quota_spent_until = 0.0
+
+
+def reset_gemini_quota_memory() -> None:
+    global _gemini_quota_spent_until
+    _gemini_quota_spent_until = 0.0
+
+
+def gemini_daily_quota_spent() -> bool:
+    return time.monotonic() < _gemini_quota_spent_until
+
+
 _client: genai.Client | None = None
 
 
@@ -84,7 +122,8 @@ def get_client() -> genai.Client:
             raise RuntimeError(
                 "GEMINI_API_KEY is not set. Copy .env.example to .env and add your key."
             )
-        _client = genai.Client(api_key=config.GEMINI_API_KEY)
+        _client = genai.Client(api_key=config.GEMINI_API_KEY,
+                               http_options=types.HttpOptions(timeout=config.LLM_REQUEST_TIMEOUT_SECONDS * 1000))
     return _client
 
 
@@ -300,6 +339,7 @@ def call_tool_gemini(
         config=types.GenerateContentConfig(
             system_instruction=system,
             max_output_tokens=max_tokens,
+            http_options=types.HttpOptions(timeout=_request_timeout_ms()),
             tools=[types.Tool(function_declarations=[function_decl])],
             tool_config=types.ToolConfig(
                 function_calling_config=types.FunctionCallingConfig(
@@ -357,7 +397,7 @@ def call_tool(
     within a retry or two. Once retries are exhausted, or for any other error,
     the run continues on Llama instead of dying mid-pipeline.
     """
-    global LAST_PROVIDER
+    global LAST_PROVIDER, _gemini_quota_spent_until
     kwargs = dict(
         system=system,
         user_content=user_content,
@@ -378,7 +418,13 @@ def call_tool(
     next_step = "failover_to_llama" if backup else "give_up_no_backup_provider"
     tries = config.GEMINI_RATE_LIMIT_RETRIES + 1
 
-    if config.GEMINI_API_KEY:
+    if config.GEMINI_API_KEY and gemini_daily_quota_spent():
+        failures.append(f"gemini({config.GEMINI_MODEL}): daily quota already spent; not asked again until it is rechecked")
+        reasons.append({"provider": "gemini", "kind": "quota_spent", "status": 429, "model": config.GEMINI_MODEL})
+        log_provider_event("gemini", tool_name, {"kind": "rate_limited", "category": "rate_limited", "status": 429,
+                                                 "finish_reasons": None, "retryable": False, "provider_status": STATUS_UNSPECIFIED},
+                           attempt=0, max_attempts=0, action=next_step)
+    elif config.GEMINI_API_KEY:
         attempt = 0
         while True:
             started = time.monotonic()
@@ -390,7 +436,7 @@ def call_tool(
                 raise  # cancelled / over budget: not a provider failure, never fail over
             except errors.ClientError as e:
                 failure = classify_failure(e)
-                if e.code == 429 and attempt < config.GEMINI_RATE_LIMIT_RETRIES:
+                if e.code == 429 and attempt < config.GEMINI_RATE_LIMIT_RETRIES and not _quota_spent_for_the_day(e):
                     wait_s = _retry_delay_seconds(e, attempt)
                     attempt += 1
                     log_provider_event("gemini", tool_name, failure, attempt=attempt, max_attempts=tries, action="retry",
@@ -398,6 +444,8 @@ def call_tool(
                                        elapsed_ms=_elapsed_ms(started))
                     time.sleep(wait_s)
                     continue
+                if e.code == 429 and _quota_spent_for_the_day(e):
+                    _gemini_quota_spent_until = time.monotonic() + GEMINI_DAILY_QUOTA_RECHECK_SECONDS
                 failures.append(f"gemini({config.GEMINI_MODEL}): {e}")
                 reasons.append(_failed("gemini", config.GEMINI_MODEL, e))
                 log_provider_event("gemini", tool_name, failure, attempt=attempt + 1, max_attempts=tries,
@@ -424,6 +472,14 @@ def call_tool(
                                    elapsed_ms=_elapsed_ms(started))
                 break
             except Exception as e:  # noqa: BLE001 - any other Gemini failure should try the backup
+                if _never_reached(e) and attempt < config.GEMINI_RATE_LIMIT_RETRIES:
+                    wait_s = _server_retry_delay_seconds(e, attempt)
+                    attempt += 1
+                    log_provider_event("gemini", tool_name, classify_failure(e), attempt=attempt, max_attempts=tries,
+                                       action="retry", wait_s=wait_s, error_type=type(e).__name__, model=config.GEMINI_MODEL,
+                                       elapsed_ms=_elapsed_ms(started))
+                    time.sleep(wait_s)
+                    continue
                 # Includes MalformedOutput: the model answered without the required structured
                 # output. Not retried here (unchanged behaviour): the backup provider gets the step.
                 failures.append(f"gemini({config.GEMINI_MODEL}): {e}")
@@ -443,8 +499,8 @@ def call_tool(
         started = time.monotonic()
         try:
             out = llm_client_llama.call_tool(**kwargs, _fallback=bool(config.GEMINI_API_KEY))
-            LAST_PROVIDER = f"llama:{config.LLAMA_MODEL}"
-            logger.info("Served by Llama (%s).", config.LLAMA_MODEL)
+            LAST_PROVIDER = f"{config.BACKUP_PROVIDER}:{config.LLAMA_MODEL}"
+            logger.info("Served by the backup provider %s (%s).", config.BACKUP_PROVIDER, config.LLAMA_MODEL)
             return out
         except runtime.RunAborted:
             raise

@@ -172,17 +172,61 @@ def rule_plan(message: str, df: pd.DataFrame, memory: dict) -> dict:
             args["focus"] = focus
         return {"type": "tools", "intent": "recommendation", "calls": [{"tool": "recommend", "args": args}]}
 
+    from app.analyst import per_entity
+    each = per_entity.plan(low, df)
+    if each:
+        return each
+
     pm = re.search(r"\b(predict|forecast|estimate)\b(.*)", low)
     if pm:
-        named = [c for c in find_column(df, pm.group(2))]
-        if not named and "churn" in pm.group(2):
-            named = [c for c in df.columns if "churn" in c.lower()]
+        request = pm.group(2)
+        # Treat explicit predictor restrictions as constraints, not suggestions.
+        feature_clause = re.search(
+            r"\b(?:using|from)\s+(?:only|entirely|solely)\s+(.+?)(?=\b(?:and|for|to predict|whether|if)\b|[?.!,;]|$)", request)
+        if not feature_clause:
+            feature_clause = re.search(
+                r"\bbased\s+(?:only|entirely|solely)\s+on\s+(.+?)(?=\b(?:and|for|to predict|whether|if)\b|[?.!,;]|$)", request)
+        if not feature_clause:
+            feature_clause = re.search(r"\b(?:using|based on|from)\s+(.+?)(?=\b(?:only|alone)\b|[?.!,;]|$)", request)
+        selected_features = None
+        if feature_clause:
+            selected_features = find_column(df, feature_clause.group(1))
+            if not selected_features:
+                return {"type": "clarify", "question": "I couldn't match the requested predictor to a dataset column. Which column should I use?",
+                        "options": list(df.columns)[:12]}
+        named = [c for c in find_column(df, request) if c not in (selected_features or [])]
+        # Natural outcome wording (e.g. "pass or fail") can identify a categorical target by its observed labels.
+        outcome_words = set(re.findall(r"[a-z]+", request))
+        if not named and outcome_words & {"pass", "fail", "churn", "default", "approved", "rejected", "yes", "no"}:
+            label_sets = (("pass", "fail"), ("churn",), ("default",), ("approved", "rejected"), ("yes", "no"))
+            for pair in label_sets:
+                if set(pair) <= outcome_words:
+                    for c in df.columns:
+                        if c in (selected_features or []) or kind_of(df[c]) != "categorical":
+                            continue
+                        values = {str(v).strip().casefold() for v in df[c].dropna().unique()}
+                        if set(pair) <= values:
+                            named.append(c)
         if len(named) == 1:
-            return {"type": "tools", "intent": "prediction", "calls": [{"tool": "random_forest", "args": {"target": named[0]}}]}
+            args = {"target": named[0]}
+            if selected_features:
+                args["features"] = selected_features
+            return {"type": "tools", "intent": "prediction", "calls": [{"tool": "random_forest", "args": args}]}
         options = named or _target_candidates(df)
         if not options:
             return {"type": "decline", "reason": "No column in this dataset is a suitable prediction target."}
-        return {"type": "clarify", "question": "Which column should I predict?", "options": options[:8]}
+        return {"type": "clarify", "question": "Which column contains the outcome you want to predict?", "options": options[:8]}
+
+    # If the user names a numeric column after a statistical operation, anchor to that
+    # exact column before relying on broad intent extraction or model planning.
+    if re.search(r"\b(variance|standard deviation|\bstd|describe|distribution)\b", low):
+        named_stats = [c for c in find_column(df, low) if kind_of(df[c]) == "numeric"]
+        if len(named_stats) == 1:
+            return {"type": "tools", "intent": "statistics",
+                    "calls": [{"tool": "describe_column", "args": {"column": named_stats[0]}}]}
+        if len(named_stats) > 1:
+            return {"type": "clarify", "question": "Which numeric column should I calculate the statistics for?",
+                    "options": named_stats[:8]}
 
     cols = find_column(df, low)
     num_cols = [c for c in cols if kind_of(df[c]) == "numeric"]

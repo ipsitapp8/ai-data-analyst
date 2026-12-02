@@ -189,6 +189,11 @@ class AnalysisContext:
     # Work shared by the operations of one run (period rows, time series, segment breakdowns).
     # It only ever holds what the same call would compute again from the same inputs.
     cache: dict = field(default_factory=dict, repr=False, compare=False)
+    # Compare sums and counts per day of period length when the periods differ. An investigation does; a caller that
+    # wants the recorded totals set against each other leaves it off.
+    like_for_like: bool = False
+    # months per record when the time column holds one stamp per calendar period (app.dates.period_stamp_months)
+    stamp_months: int | None = None
 
     @property
     def fa(self) -> list[dict]:
@@ -198,14 +203,27 @@ class AnalysisContext:
     def fb(self) -> list[dict]:
         return investigator._period_filters(self.time_column, self.period_b, last=True)
 
+    def scale_for(self, formula: me.Formula) -> float:
+        """What an earlier-period figure is multiplied by to stand for the later period's length: days in the later
+        period over days in the earlier one for a sum or a count over periods that differ, otherwise 1. A longer period
+        holds a larger total with nothing having changed."""
+        if not self.like_for_like or not formula.is_additive:
+            return 1.0
+        return investigator.length_scale(self.period_a, self.period_b, self.stamp_months)
+
     @property
     def delta(self) -> float | None:
+        """The change to be explained: like for like when the periods differ in length."""
         if self.total_a is None or self.total_b is None:
             return None
-        return self.total_b - self.total_a
+        return self.total_b - self.total_a * self.scale_for(self.formula)
 
     def kinds(self) -> dict[str, str]:
         return {c["name"]: c.get("kind") for c in self.profile.get("columns", [])}
+
+    def scales(self) -> dict[str, str]:
+        """What the numbers of a numeric column stand for (app.column_scale), where the profile records it."""
+        return {c["name"]: c["scale"] for c in self.profile.get("columns", []) if c.get("scale")}
 
 
 # -------------------------------------------------------------- validation --
@@ -216,6 +234,28 @@ def _need_column(kinds: dict, name: Any, kind: str | None = None) -> str:
     if kind is not None and kinds[name] != kind:
         raise OpError(f"column '{name}' is {kinds[name]}, but this analysis needs a {kind} column", "wrong_column_type")
     return name
+
+
+def _need_number(kinds: dict, name: Any, ctx: "AnalysisContext") -> str:
+    """A numeric column whose numbers are quantities: a code or an identifier is a label, and no sum, average or
+    correlation of it says anything about the records."""
+    column = _need_column(kinds, name, "numeric")
+    scale = ctx.scales().get(column)
+    if scale in ("code", "identifier"):
+        raise OpError(f"column '{column}' holds {'category codes' if scale == 'code' else 'identifiers'}: labels written as numbers, "
+                      "which cannot be averaged, summed or correlated. Use it to form groups instead", "wrong_column_type")
+    return column
+
+
+def _proposed_formula(text: str) -> me.Formula:
+    """A formula as a model wrote it. Some write the quotes around a column name with a backslash (\\"id\\"), which the
+    formula language does not use; such a formula is read without them. Anything else wrong with it is still refused."""
+    try:
+        return me.parse_formula(text)
+    except me.FormulaError:
+        if "\\" not in text:
+            raise
+        return me.parse_formula(text.replace('\\"', '"').replace("\\'", "'"))
 
 
 def normalize(op: Any, ctx: AnalysisContext) -> dict:
@@ -231,7 +271,7 @@ def normalize(op: Any, ctx: AnalysisContext) -> dict:
     clean: dict[str, Any] = {}
     if name == "component_change":
         try:
-            formula = me.parse_formula(str(params.get("formula", "")))
+            formula = _proposed_formula(str(params.get("formula", "")))
             problems = me.validate_against_profile(formula, ctx.profile)
             filters = me.normalize_filters(params.get("filters"), list(kinds))
         except me.FormulaError as e:
@@ -248,11 +288,11 @@ def normalize(op: Any, ctx: AnalysisContext) -> dict:
             raise OpError("share_change needs at least one filter", "invalid_operation")
         clean = {"filters": filters}
     elif name == "distribution_shift":
-        clean = {"column": _need_column(kinds, params.get("column"), "numeric")}
+        clean = {"column": _need_number(kinds, params.get("column"), ctx)}
     elif name == "level_shift":
         if params.get("formula"):
             try:
-                formula = me.parse_formula(str(params["formula"]))
+                formula = _proposed_formula(str(params["formula"]))
                 problems = me.validate_against_profile(formula, ctx.profile)
             except me.FormulaError as e:
                 raise OpError(str(e), "invalid_formula") from e
@@ -267,11 +307,11 @@ def normalize(op: Any, ctx: AnalysisContext) -> dict:
     elif name == "composition_change":
         clean = {"dimension": _dimension(kinds, params.get("dimension"), ctx)}
     elif name == "group_difference":
-        clean = {"outcome": _need_column(kinds, params.get("outcome"), "numeric"),
+        clean = {"outcome": _need_number(kinds, params.get("outcome"), ctx),
                  "dimension": _dimension(kinds, params.get("dimension"), ctx),
                  "period": params.get("period") if params.get("period") in ("earlier", "both") else "later"}
     elif name == "correlation":
-        x, y = _need_column(kinds, params.get("x"), "numeric"), _need_column(kinds, params.get("y"), "numeric")
+        x, y = _need_number(kinds, params.get("x"), ctx), _need_number(kinds, params.get("y"), ctx)
         if x == y:
             raise OpError("correlation needs two different columns", "invalid_operation")
         clean = {"x": min(x, y), "y": max(x, y), "period": params.get("period") if params.get("period") in ("earlier", "later") else "both"}
@@ -279,7 +319,7 @@ def normalize(op: Any, ctx: AnalysisContext) -> dict:
         controls = params.get("controls")
         if not isinstance(controls, list) or not controls:
             raise OpError("adjusted_change needs at least one control column", "invalid_operation")
-        outcome = _need_column(kinds, params.get("outcome"), "numeric")
+        outcome = _need_number(kinds, params.get("outcome"), ctx)
         names = []
         for c in controls[:6]:
             c = _need_column(kinds, c)
@@ -380,7 +420,9 @@ def _evaluate_in(df: pd.DataFrame, ctx: AnalysisContext, which: str, formula: me
 
 # -------------------------------------------------------------- statistics --
 
-def _values(df: pd.DataFrame, column: str) -> np.ndarray:
+def _values(df: pd.DataFrame, column: "str | me.RowExpr") -> np.ndarray:
+    if isinstance(column, me.RowExpr):
+        return np.asarray(me.row_values(df, column.tree), dtype=float)
     return pd.to_numeric(df[column], errors="coerce").to_numpy(float)
 
 
@@ -403,11 +445,13 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
     then month. Weeks and months that a period only partly covers are left out.
 
     A bucket with no rows is left out for a non-additive metric (an average
-    has no value there). For an additive one (a sum or a count) it counts as 0
-    when such buckets are rare (at most 10%) -- an occasional day with no
-    sales is a zero -- and is left out when they are common: data recorded
-    every second day or on weekdays only has a calendar of its own, and
-    padding it with zeros would invent variation that is not there.
+    has no value there). For an additive one (a sum or a count) it counts as 0:
+    a day with no sales is a day with sales of 0, so the level per bucket is the
+    total divided by every bucket of the calendar. The one exception is data
+    recorded at a regular interval of its own (every second day, weekly,
+    monthly; see _recording_interval): the days between two recordings are not
+    days without activity, so only buckets with records are used and the series
+    says so ("unit": "day with records").
 
     Returns {"a", "b": values, "labels_a", "labels_b", "bucket", "context"}.
     """
@@ -415,12 +459,16 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
     when = pd.to_datetime(scoped[ctx.time_column], errors="coerce")
     scoped, when = scoped[when.notna()], when[when.notna()]
     first, last = when.min(), when.max()
+    if ctx.stamp_months:                        # the last record covers its whole month (or quarter, or year)
+        last = last.normalize() + pd.DateOffset(months=ctx.stamp_months) - pd.Timedelta(days=1)
     bounds = {}
     for key, (start, end), closed in (("a", ctx.period_a, False), ("b", ctx.period_b, True)):
         lo, hi = max(pd.Timestamp(start), first.normalize()), pd.Timestamp(end)
         hi = min(hi if closed else hi - pd.Timedelta(microseconds=1), last)
         bounds[key] = (lo.normalize(), hi.normalize())
     additive = formula.is_additive
+    interval = _recording_interval(period_frame(df, ctx, "all")[ctx.time_column])      # of the data, not of one segment
+    bucket_days = {"D": 1, "W": 7, "M": 28}
     warnings, assumptions, limitations, excluded = [], [], [], {}
 
     def build(freq: str) -> dict:
@@ -446,21 +494,22 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
             empty = sum(got.get(label) is None for label in names)
             out[key] = (names, [got.get(label) for label in names], empty, len(buckets))
         # One rule for both periods, so they are always treated alike.
-        total, empties = sum(v[3] for v in out.values() if len(v) == 4), sum(v[2] for v in out.values() if len(v) == 4)
-        fill = additive and total > 0 and empties <= 0.1 * total
+        own_calendar = interval is not None and interval >= 2 * bucket_days[freq]
+        fill = additive and not own_calendar
         for key, v in out.items():
             if len(v) == 4:
                 kept = [(l, 0.0 if x is None else float(x)) for l, x in zip(v[0], v[1]) if x is not None or fill]
                 out[key] = ([l for l, _ in kept], [x for _, x in kept], v[2], v[3])
-        out["__fill"] = fill
+        out["__fill"], out["__own"] = fill, own_calendar
         return out
 
     built, name = None, "day"
-    for freq, name in (("D", "day"), ("W", "week"), ("M", "month")):
+    choices = (("M", "month"),) if ctx.stamp_months else (("D", "day"), ("W", "week"), ("M", "month"))
+    for freq, name in choices:
         built = build(freq)
         if any(len(built[k]) < 4 for k in ("a", "b")) or max(built[k][3] for k in ("a", "b")) <= 180 or freq == "M":
             break
-    fill = built.pop("__fill")
+    fill, own_calendar = built.pop("__fill"), built.pop("__own")
     for key in ("a", "b"):
         if len(built[key]) < 4:
             built[key] = ([], [], 0, 0)
@@ -469,12 +518,14 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
         excluded["buckets_without_rows"] = {"earlier": empties["a"], "later": empties["b"],
                                             "handling": "counted as 0" if fill else "left out"}
         count = empties["a"] + empties["b"]
+        total = built["a"][3] + built["b"][3]
         if fill:
-            warnings.append(f"{count} {name}(s) have no rows and were counted as 0; if data is missing for those {name}s "
-                            "rather than truly zero, the comparison is distorted")
+            warnings.append(f"{count} of {total} {name}(s) have no rows and were counted as 0; if data is missing for those "
+                            f"{name}s rather than truly zero, the comparison is distorted")
         elif additive:
-            warnings.append(f"{count} {name}(s) have no rows, too many to be occasional zeros, so the series uses only "
-                            f"{name}s with data; if those {name}s were truly zero, the level per {name} is overstated")
+            warnings.append(f"the data is recorded about every {interval:g} days, so the series uses only {name}s with data: "
+                            f"its level is per {name} with records, not per calendar {name}")
+    unit = f"{name} with records" if any(empties.values()) and not fill else name
     if name == "day" and built["a"][0] and built["b"][0]:
         mix = {k: np.bincount(pd.to_datetime(built[k][0]).weekday, minlength=7) for k in ("a", "b")}
         gap = int(np.abs(mix["a"] - mix["b"]).max())
@@ -488,7 +539,21 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
             "labels_b": built["b"][0], "bucket": name,
             "context": {"warnings": warnings, "assumptions": assumptions, "limitations": limitations, "excluded": excluded,
                         "exclusion_rule": f"{name}s only partly inside a period are left out" if name != "day" else "",
-                        "details": {"granularity": name}}}
+                        "details": {"granularity": name, "unit": unit}}}
+
+
+def _recording_interval(stamps: pd.Series) -> float | None:
+    """The number of days between recordings when the data keeps a regular interval of its own (nine in ten gaps
+    within a fifth of the typical one, and the typical one at least two days); None for data recorded as things
+    happen, where a day without rows is a day without activity."""
+    days = pd.to_datetime(stamps, errors="coerce").dropna().dt.normalize().drop_duplicates().sort_values()
+    if len(days) < 4:
+        return None
+    gaps = days.diff().dropna().dt.days.to_numpy(float)
+    typical = float(np.median(gaps))
+    if typical < 2 or float(np.mean(np.abs(gaps - typical) <= 0.2 * typical)) < 0.9:
+        return None
+    return typical
 
 
 def _pct(a: float | None, b: float | None) -> float | None:
@@ -519,11 +584,24 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
         for res in (ra, rb):
             for col, n in (res.get("coerced_non_numeric") or {}).items():
                 warnings.append(f"{n} non-numeric value(s) in '{col}' were ignored")
+        scale = ctx.scale_for(formula)
+        if scale != 1.0 and a is not None and b is not None:
+            days_a = investigator._period_days(ctx.period_a, last=False)
+            days_b = investigator._period_days(ctx.period_b, last=True)
+            like = b - a * scale
+            adjusted = {"days_a": round(days_a, 3), "days_b": round(days_b, 3), "length_adjusted": True,
+                        "length_effect": a * (scale - 1), "like_for_like_change": like,
+                        "like_for_like_pct": _pct(a * scale, b), "per_day_a": a / days_a, "per_day_b": b / days_b}
+            facts.update(adjusted)
+            if name == "component_change":          # judged like for like; the recorded change is kept beside it
+                facts.update(recorded_change=facts["change"], recorded_change_pct=facts["change_pct"], change=like,
+                             change_pct=adjusted["like_for_like_pct"])
+            warnings.append(f"the periods are {days_a:.0f} and {days_b:.0f} days long, so {formula.text} is compared per day of length")
         if name == "component_change" and formula.tree[0] == "agg" and formula.tree[1] == "avg":
             col = formula.tree[2]
             extra = p.get("filters") or []
             facts["stat"] = stat.two_groups(_values(period_frame(df, ctx, "a", extra), col),
-                                            _values(period_frame(df, ctx, "b", extra), col), what=col, units=col,
+                                            _values(period_frame(df, ctx, "b", extra), col), what=str(col), units=str(col),
                                             estimand=p.get("estimand", "mean"), suggested=p.get("suggested_method"))
         return {"facts": facts, "rows_a": ra["rows"], "rows_b": rb["rows"], "warnings": sorted(set(warnings))}
 
@@ -572,6 +650,10 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
         ga = {str(g["key"][unit]): g["value"] for g in _evaluate_in(df, ctx, "a", ctx.formula, group_by=[unit])["groups"]}
         gb = {str(g["key"][unit]): g["value"] for g in _evaluate_in(df, ctx, "b", ctx.formula, group_by=[unit])["groups"]}
         both = sorted(k for k in ga if k in gb and ga[k] is not None and gb[k] is not None)
+        scale = ctx.scale_for(ctx.formula)
+        if scale != 1.0:                            # each unit's earlier total at the later period's length
+            ga = {k: None if v is None else v * scale for k, v in ga.items()}
+            warnings.append("the periods differ in length, so each earlier total is scaled to the later period's length")
         result = stat.paired([ga[k] for k in both], [gb[k] for k in both], what=ctx.label, unit_name=unit,
                              estimand=p.get("estimand", "mean"), suggested=p.get("suggested_method"),
                              unmatched=len(set(ga) | set(gb)) - len(both))
@@ -580,7 +662,7 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
         down = sum(r["change"] < 0 for r in table)
         return {"facts": {"unit": unit, "units_compared": len(both), "units_down": down, "units_up": sum(r["change"] > 0 for r in table),
                           "mean_a": float(np.mean([ga[k] for k in both])) if both else None, "stat": result},
-                "rows_a": len(both), "rows_b": len(both), "warnings": list(result["warnings"]), "table": table[:20]}
+                "rows_a": len(both), "rows_b": len(both), "warnings": warnings + list(result["warnings"]), "table": table[:20]}
 
     if name == "composition_change":
         dim = p["dimension"]
@@ -643,12 +725,13 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
         budget = investigator.Budget(max_engine_calls=10)
         scope = base + (p.get("filters") or [])
         total_a, delta = ctx.total_a, ctx.delta
+        scale = ctx.scale_for(ctx.formula)
         if p.get("filters"):  # a drill-down: the change being decomposed is the sub-population's own
             sub_a = _evaluate_in(df, ctx, "a", ctx.formula, p["filters"])["value"]
             sub_b = _evaluate_in(df, ctx, "b", ctx.formula, p["filters"])["value"]
             if sub_a is None or sub_b is None:
                 raise OpError("the metric has no value for this sub-population in one of the periods", "no_metric_value")
-            total_a, delta = sub_a, sub_b - sub_a
+            total_a, delta = sub_a, sub_b - sub_a * scale
         if delta == 0:
             raise OpError("the metric did not change for this population, so there is nothing to decompose", "no_change")
         # The breakdown does not depend on which segment a hypothesis names, only on the dimension and
@@ -657,7 +740,7 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
         if breakdown in ctx.cache:
             out = ctx.cache[breakdown]
         elif ctx.formula.is_additive:
-            out = investigator._decompose_additive(df, ctx.formula, scope, fa, fb, p["dimension"], delta, budget)
+            out = investigator._decompose_additive(df, ctx.formula, scope, fa, fb, p["dimension"], delta, budget, scale)
         else:
             parts = investigator._ratio_parts(ctx.formula)
             if parts is None:
@@ -682,10 +765,10 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
                 "table": table}
 
     if name == "mix_shift":
-        col = ctx.formula.tree[2]
-        parts = (me.parse_formula(f'sum("{col}")'), me.parse_formula("count()"))
-        avg_a = _evaluate_in(df, ctx, "a", f'sum("{col}") / count()')["value"]
-        avg_b = _evaluate_in(df, ctx, "b", f'sum("{col}") / count()')["value"]
+        operand = me.operand_text(ctx.formula.tree[2])
+        parts = (me.parse_formula(f"sum({operand})"), me.parse_formula("count()"))
+        avg_a = _evaluate_in(df, ctx, "a", f"sum({operand}) / count()")["value"]
+        avg_b = _evaluate_in(df, ctx, "b", f"sum({operand}) / count()")["value"]
         if avg_a is None or avg_b is None:
             raise OpError("no rows in one of the periods", "no_metric_value")
         out = investigator._decompose_ratio(df, parts, base, fa, fb, p["dimension"], avg_a, avg_b - avg_a,
@@ -702,13 +785,13 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
                           for s in out["segments"][:12]]}
 
     if name == "driver_decomposition":
-        col = ctx.formula.tree[2]
-        ra, rb = compare(me.parse_formula(f'count("{col}")'))
+        ra, rb = compare(me.parse_formula(f"count({me.operand_text(ctx.formula.tree[2])})"))
         n_a, n_b = ra["value"] or 0.0, rb["value"] or 0.0
         if not n_a or not n_b:
             raise OpError("no rows in one of the periods", "no_metric_value")
         v_a, v_b = ctx.total_a / n_a, ctx.total_b / n_b
-        count_effect, value_effect = (n_b - n_a) * v_a, (v_b - v_a) * n_b
+        scale = ctx.scale_for(ctx.formula)
+        count_effect, value_effect = (n_b - n_a * scale) * v_a, (v_b - v_a) * n_b
         return {"facts": {"rows_with_value_a": n_a, "rows_with_value_b": n_b, "value_per_row_a": v_a, "value_per_row_b": v_b,
                           "count_effect": count_effect, "value_effect": value_effect, "total_change": ctx.delta,
                           "reconciles": math.isclose(count_effect + value_effect, ctx.delta, rel_tol=1e-9,
@@ -717,6 +800,9 @@ def execute(df: pd.DataFrame, ctx: AnalysisContext, op: dict) -> dict:
                 "rows_a": ra["rows"], "rows_b": rb["rows"], "warnings": []}
 
     if name == "price_volume":
+        if ctx.scale_for(ctx.formula) != 1.0:
+            raise OpError("the periods differ in length, and this split compares their raw totals, so the extra days would "
+                          "be counted as volume", "not_applicable")
         pv = investigator._price_volume(df, ctx.formula, ctx.profile, base, fa, fb, None, ctx.delta,
                                         investigator.Budget(max_engine_calls=10))
         if pv is None:
@@ -742,7 +828,9 @@ def _period_coverage(df: pd.DataFrame, ctx: AnalysisContext) -> dict:
         issues.append(f"the periods have different lengths ({span_a:.0f} and {span_b:.0f} days)")
     if density_a > 0 and density_b < 0.8 * density_a:
         issues.append(f"the later period has data on {days_b} days against {days_a} in the earlier one")
-    if len(in_b) and (b1 - in_b.max()).total_seconds() / 86400 > 0.15 * span_b:
+    covered = None if not len(in_b) else in_b.max() + (pd.DateOffset(months=ctx.stamp_months) if ctx.stamp_months
+                                                      else pd.Timedelta(0))      # what the last record covers
+    if len(in_b) and (b1 - covered).total_seconds() / 86400 > 0.15 * span_b:
         issues.append(f"the later period's data stops on {in_b.max().date()}, before the period ends on {b1.date()}")
     if not len(in_a) or not len(in_b):
         issues.append("one of the periods has no rows at all")
@@ -887,11 +975,11 @@ def _concentration(row: dict, label: str) -> tuple[str, list[str], dict]:
     return status, reasons, effect
 
 
-def _share(status_for: str, share: float | None, label: str) -> tuple[str, list[str], dict]:
+def _share(status_for: str, share: float | None, label: str, of: str = "the change") -> tuple[str, list[str], dict]:
     effect = {"measure": "share of the total change", "value": share}
     if share is None:
         return INCONCLUSIVE, [f"{label}: the share of the change could not be computed"], effect
-    text = f"{label} accounts for {share * 100:.0f}% of the change"
+    text = f"{label} accounts for {round(share * 100)}% of {of}"
     if share >= config.HYP_STRONG_SHARE:
         return SUPPORTED, [f"{text} (at or above the {config.HYP_STRONG_SHARE * 100:.0f}% threshold)"], effect
     if share <= config.HYP_WEAK_SHARE:
@@ -908,7 +996,11 @@ def _evidence(r: dict) -> str:
 
 
 def _rule_level_shift(expect, f, r, result):
-    per = f"the average {r['sample']['bucket']}ly level" if r["sample"]["bucket"] != "day" else "the average daily level"
+    unit = (r.get("details") or {}).get("unit")
+    if unit and unit != r["sample"]["bucket"]:
+        per = f"the average level per {unit}"
+    else:
+        per = f"the average {r['sample']['bucket']}ly level" if r["sample"]["bucket"] != "day" else "the average daily level"
     return _directional(expect, r["estimate"], f["change_pct"], result["rows_a"], result["rows_b"], r, per)
 
 
@@ -1054,7 +1146,8 @@ def evaluate(op: dict, result: dict, prediction: dict) -> dict:
             magnitude = abs(f["mix_effect"]) + abs(f["within_segment_effect"])
             share = abs(f["mix_effect"]) / magnitude if magnitude else None
             aligned = f["mix_effect"] * f["average_value_change"] > 0
-            status, reasons, effect = _share(expect, share if aligned else 0.0, f"the mix across {f['dimension']}")
+            status, reasons, effect = _share(expect, share if aligned else 0.0, f"the mix across {f['dimension']}",
+                                             of="the change in the average value per row (not in the total)")
             effect["measure"] = "share of the change in average value per row"
     elif name in ("driver_decomposition", "price_volume"):
         key = {"count_driven": "count_effect", "value_driven": "value_effect",

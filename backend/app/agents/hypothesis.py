@@ -187,6 +187,14 @@ def _investigation(question_id: int) -> tuple[int, int, int | None, list[str]]:
         db.close()
 
 
+def _params(investigation_id: int) -> dict:
+    db = SessionLocal()
+    try:
+        return dict(db.get(Investigation, investigation_id).params_json or {})
+    finally:
+        db.close()
+
+
 def _save(investigation_id: int, report: dict, status: str) -> None:
     db = SessionLocal()
     try:
@@ -209,10 +217,15 @@ def hypothesis_node(state: AgentState) -> dict:
         _save(investigation_id, {"engine": "hypothesis", "error": str(e)}, "failed")
         return {"failed": True, "failure_reason": f"The investigation could not read the dataset: {e}"}
 
+    def call_model(**kwargs):
+        # bounded, so that a provider that never answers leads to the same fallback as one that refuses
+        return runtime.model_call(lambda: llm_client.call_tool(**kwargs), config.INVESTIGATION_MODEL_WAIT_SECONDS)
+
     store = DbStore(investigation_id, team_id)
+    carried = _params(investigation_id).get("carried")
     engine = hypothesis_engine.HypothesisEngine(
-        question=state["question_text"], df=df, profile=state["profile"], call_model=llm_client.call_tool,
-        approved_metrics=state.get("approved_metrics") or [], dq_messages=dq_messages,
+        question=state["question_text"], df=df, profile=state["profile"], call_model=call_model,
+        approved_metrics=state.get("approved_metrics") or [], dq_messages=dq_messages, carried=carried,
         store=store,
         budget=hypothesis_engine.Budget.from_config(lambda: (ctx.tokens_in + ctx.tokens_out) if ctx else 0),
         progress=lambda message: update_stage(question_id, "investigating", message),
@@ -233,8 +246,12 @@ def hypothesis_node(state: AgentState) -> dict:
             q = db.get(Question, question_id)
             q.route = "root_cause"
             inv = db.get(Investigation, investigation_id)
-            spec = investigator.infer_spec(state["profile"], state["question_text"], state.get("approved_metrics") or [])
-            inv.params_json = {**(spec or {}), "fallback": {
+            before = inv.params_json or {}
+            spec = before.get("carried") or investigator.infer_spec(state["profile"], state["question_text"],
+                                                                    state.get("approved_metrics") or [], df)
+            # what ties the investigation into the history stays; the metric is the investigator's own
+            kept = {k: before[k] for k in ("question", "parent_id", "plan", "carried") if k in before}
+            inv.params_json = {**kept, **(spec or {}), "fallback": {
                 "from_engine": "hypothesis", "reason": reason,
                 "at": dt.datetime.utcnow().isoformat(timespec="seconds") + "Z"}}
             db.commit()

@@ -37,14 +37,20 @@ def section(title: str, caption: str = "") -> None:
         st.caption(caption)
 
 
-def verification_panel(ver: dict | None, title: str = "Independent check") -> None:
+def verification_panel(ver: dict | None, title: str = "Independent check", verified_as: str = "Verified arithmetic") -> None:
     """The verification block of a result: status, what was and was not checked, and each check."""
     if not ver:
         html(f'<div class="ds-row-meta">{badge("Not verified", "error")} No verification was returned for this result.</div>')
         return
     verified = ver["status"] == "verified"
-    html(f'<div class="ds-row-meta" style="padding:4px 0;">{badge("Verified" if verified else "Not verified", "verified" if verified else "error")}'
-         f' {esc(title)}: {esc(ver.get("scope", ""))}</div>')
+    caveats = ver.get("caveats") or []
+    label, kind = ((("Verified with caveats", "warn") if caveats else (verified_as, "verified")) if verified else ("Not verified", "error"))
+    html(f'<div class="ds-row-meta" style="padding:4px 0;">{badge(label, kind)} {esc(title)}: {esc(ver.get("scope", ""))}</div>')
+    for c in ver.get("checks", []):
+        if c["status"] == "fail":
+            html(f'<div class="ds-row-meta" style="padding:2px 0;">• <b>Failed:</b> {esc(c["detail"])}</div>')
+    for caveat in caveats:
+        html(f'<div class="ds-row-meta" style="padding:2px 0;">• {esc(caveat)}</div>')
     if ver.get("error"):
         st.error(ver["error"])
     with st.expander(f"What was checked ({len(ver.get('checks', []))} checks)"):

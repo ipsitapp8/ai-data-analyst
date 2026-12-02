@@ -156,6 +156,8 @@ def _render_live_run(qid: int) -> None:
     route_names = {"fast": "Fast path · deterministic, no model", "root_cause": "Root-cause investigator · deterministic",
                    "hypothesis": "Hypothesis investigation · model proposes, code tests",
                    "comparison": "Comparison · statistics engine, no generated code",
+                   "inquiry": "Investigation engine · deterministic, no model",
+                   "inquiry_hypothesis": "Investigation engine · model proposes, code tests",
                    "statistical": "Statistical analysis · full pipeline", "standard": "Full pipeline",
                    "clarify": "Clarification"}
     bits = []

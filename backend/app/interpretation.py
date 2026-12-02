@@ -466,7 +466,7 @@ def _measure(formula: str, label: Any, part: int, op_index: int, evidence: list[
         pass
     else:
         columns = parsed.columns
-        if parsed.tree[0] == "agg":
+        if parsed.tree[0] == "agg" and not isinstance(parsed.tree[2], me.RowExpr):
             aggregation, column = parsed.tree[1], parsed.tree[2]
         else:
             aggregation = "formula"
@@ -715,7 +715,8 @@ def validate(interp: dict, message: str, operations: list[dict] | None = None) -
                 problems.append(f"{where}: aggregation {agg!r} is not supported")
             try:
                 parsed = me.parse_formula(item.get("formula") or "")
-                if parsed.tree[0] == "agg" and (parsed.tree[1], parsed.tree[2]) != (agg, item.get("column")):
+                if parsed.tree[0] == "agg" and not isinstance(parsed.tree[2], me.RowExpr) \
+                        and (parsed.tree[1], parsed.tree[2]) != (agg, item.get("column")):
                     problems.append(f"{where}: formula {item.get('formula')!r} is not {agg}({item.get('column')})")
             except me.FormulaError as e:
                 problems.append(f"{where}: formula is not valid: {e}")

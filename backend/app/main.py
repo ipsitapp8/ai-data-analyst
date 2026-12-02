@@ -156,6 +156,7 @@ def health(db: Session = Depends(get_db)):
         "sandbox": sandbox,
         "gemini_key_configured": bool(config.GEMINI_API_KEY),
         "llama_key_configured": bool(config.LLAMA_API_KEY),
+        "backup_provider": config.BACKUP_PROVIDER if config.LLAMA_API_KEY else None,
         # Model identifiers, never keys: a retired model fails every request whatever the key.
         "gemini_model": config.GEMINI_MODEL,
         "llama_model": config.LLAMA_MODEL,

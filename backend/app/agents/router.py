@@ -9,6 +9,9 @@ Routes
     root_cause    "why did X change": the deterministic investigator
     comparison    "is X different between groups", "is X related to Y": a
                   validated plan carried out by the statistics engine
+    inquiry       an investigation that is not a change over time (why is X low,
+                  what is associated with X), run by app.inquiry;
+                  "inquiry_hypothesis" also tests explanations a model proposes
     statistical   trends, outliers and comparisons the planner above could not
                   read: the full pipeline, with the Planner told what a
                   statistical answer needs
@@ -23,13 +26,17 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from typing import Any, Callable
 
-from app import comparison, config, fastpath, investigator, runtime, semantic
+from app import column_scale, comparison, config, fastpath, investigator, revenue, runtime, semantic
+from app import metric_engine as me
 from app.agents.state import AgentState, update_stage
 from app.database import SessionLocal
+from app.inquiry import planner as inquiry_planner
 from app.models import Question
 
-ROUTES = ("clarify", "fast", "root_cause", "hypothesis", "comparison", "statistical", "standard")
+ROUTES = ("clarify", "fast", "root_cause", "hypothesis", "comparison", "inquiry", "inquiry_hypothesis", "statistical",
+          "standard")
 
 _ROOT_CAUSE = re.compile(
     r"\bwhy\b|root cause|what (?:caused|drove|is driving|explains|led to)|reasons? (?:for|behind)|"
@@ -51,6 +58,9 @@ ROUTE_BUDGETS = {
     "comparison": {"llm_calls": 1, "sandbox_runs": 0, "seconds": 120},
     # Model-driven, but with its own ceiling and no generated code at all.
     "hypothesis": {"llm_calls": config.HYP_MAX_LLM_CALLS, "sandbox_runs": 0, "seconds": config.HYP_MAX_SECONDS + 60},
+    "inquiry": {"llm_calls": 0, "sandbox_runs": 0, "seconds": 120},
+    # one request for proposals, with a retry; every test of them is deterministic
+    "inquiry_hypothesis": {"llm_calls": 2, "sandbox_runs": 0, "seconds": 180},
 }
 
 STATISTICAL_HINT = """
@@ -62,14 +72,48 @@ This is a statistical question (trend / comparison / outliers). The plan must:
 """
 
 
+def _codes_among(names: list[str], profile: dict, read_data: Callable[[], Any] | None) -> list[str]:
+    """Those of the named columns that hold category codes. Only a numeric column with few different values can, so the
+    rows are read for those alone."""
+    possible = [c["name"] for c in profile.get("columns", []) if c["name"] in names and c.get("kind") == "numeric"
+                and 2 < (c.get("unique_count") or 0) <= column_scale.MAX_CODES]
+    if not possible or read_data is None:
+        return []
+    try:
+        df = read_data()
+        found = {c: column_scale.classify(df, c) for c in possible if c in df.columns}
+    except (me.FormulaError, KeyError, OSError, UnicodeDecodeError, ValueError):
+        return []                    # the rows are an aid here: a question is still routed when they cannot be read
+    return [c for c, scale in found.items() if scale is not None and scale.kind == column_scale.CODE]
+
+
+def _averaged_columns(formula: str) -> list[str]:
+    """The columns a formula adds up, averages or takes the middle of."""
+    try:
+        parsed = me.parse_formula(formula)
+    except me.FormulaError:
+        return []
+    return [over for fn, over in parsed.aggregations if fn in ("sum", "avg", "median") and isinstance(over, str)]
+
+
+def _count_the_codes(coded: list[str], reasons: list[str], metrics: list[dict]) -> dict:
+    return {"route": "inquiry", "metrics": metrics, "otherwise": "standard",
+            "reasons": reasons + [f"'{', '.join(coded)}' holds category codes, so it is counted and grouped by, not averaged"]}
+
+
 def decide(question_text: str, profile: dict, resolution: dict, forced: str | None = None,
-           model_available: bool = False) -> dict:
+           model_available: bool = False, read_data: Callable[[], Any] | None = None) -> dict:
     """Pure routing decision. Returns {"route", "reasons", ...route-specific keys}.
 
     `model_available` says whether a model provider can be called; with it, a
     "why did X change" question goes to the hypothesis engine instead of the
-    deterministic investigator."""
+    deterministic investigator. `read_data` loads the dataset's rows, needed only
+    when a metric has to be worked out from them (revenue with no revenue column)."""
     reasons: list[str] = []
+    if forced in ("inquiry", "inquiry_hypothesis"):
+        # Submitted through the investigations API, which validated the plan stored with the investigation.
+        return {"route": forced, "reasons": [f"route requested at submission: {forced}"],
+                "metrics": resolution.get("metrics") or []}
     if resolution.get("ambiguous"):
         amb = resolution["ambiguous"][0]
         return {
@@ -91,7 +135,8 @@ def decide(question_text: str, profile: dict, resolution: dict, forced: str | No
         if forced != "root_cause":
             return {"route": forced, "reasons": reasons, "metrics": metrics}
 
-    is_root_cause = forced in ("root_cause", "hypothesis") or bool(_ROOT_CAUSE.search(question_text))
+    own = inquiry_planner.own_words(question_text, [c["name"] for c in profile.get("columns", [])])
+    is_root_cause = forced in ("root_cause", "hypothesis") or bool(_ROOT_CAUSE.search(own))
     if not is_root_cause:
         parsed = fastpath.parse(question_text, profile, metrics)
         if parsed is not None and parsed["kind"] == "ambiguous":
@@ -99,6 +144,10 @@ def decide(question_text: str, profile: dict, resolution: dict, forced: str | No
                     "clarification": {"reason": parsed["reason"] + " Which one do you mean?",
                                       "options": parsed["options"]}}
         if parsed is not None:
+            if not parsed["explanation"].startswith("Approved metric"):          # a team's own definition is its decision
+                coded = _codes_among(_averaged_columns(parsed["formula"]), profile, read_data)
+                if coded:
+                    return _count_the_codes(coded, reasons, metrics)
             return {"route": "fast", "reasons": reasons + [f"simple aggregation: {parsed['explanation']}"],
                     "spec": parsed, "metrics": metrics}
         if config.COMPARISON_ROUTE_ENABLED and forced is None:
@@ -108,12 +157,22 @@ def decide(question_text: str, profile: dict, resolution: dict, forced: str | No
                         "clarification": {"reason": compared["reason"] + " Which one do you mean?",
                                           "options": compared["options"]}}
             if compared is not None:
+                plan = compared["plan"]
+                measured = {"groups": [plan["outcome"]], "correlation": [plan["outcome"], plan["explanatory"]]}
+                coded = _codes_among(measured.get(plan["family"], []), profile, read_data)
+                if coded:
+                    return _count_the_codes(coded, reasons, metrics)
                 return {"route": "comparison", "reasons": reasons + [f"comparison of two columns: {compared['explanation']}",
                                                                      "answered by the statistics engine from a validated plan"],
                         "spec": compared["plan"], "metrics": metrics}
 
     if is_root_cause:
         spec = investigator.infer_spec(profile, question_text, metrics)
+        if spec is None and read_data is not None and revenue.asks_revenue(question_text):
+            try:        # no column records revenue: it may be calculable record by record from the file's columns
+                spec = investigator.infer_spec(profile, question_text, metrics, read_data())
+            except (me.FormulaError, OSError, UnicodeDecodeError, ValueError):
+                spec = None
         has_time = any(c.get("kind") == "datetime" for c in profile.get("columns", []))
         if forced != "root_cause" and has_time and model_available and (config.HYPOTHESIS_ENGINE_ENABLED or forced == "hypothesis"):
             # The engine reads the question itself, so it needs only a date column.
@@ -132,12 +191,26 @@ def decide(question_text: str, profile: dict, resolution: dict, forced: str | No
                     "reasons": reasons + ["asks for the cause of a change",
                                           f"metric {spec['formula']} over time column {spec['time_column']}"],
                     "spec": spec, "metrics": metrics}
+        if not has_time and not inquiry_planner.is_temporal(own):
+            return {"route": "inquiry", "metrics": metrics,
+                    "reasons": reasons + ["asks what explains a level or a difference, not a change over time"],
+                    "otherwise": "statistical"}
         reasons.append("asks for the cause of a change, but no time column or no single metric could be identified")
         return {"route": "statistical", "reasons": reasons, "metrics": metrics}
 
     if _STATISTICAL.search(question_text):
         return {"route": "statistical", "reasons": reasons + ["trend / comparison / outlier wording"], "metrics": metrics}
     return {"route": "standard", "reasons": reasons + ["no cheaper route applies"], "metrics": metrics}
+
+
+def _inquiry_can_run(state: AgentState) -> bool:
+    """Whether the investigation planner can turn this question into a plan for this file."""
+    try:
+        df = me.load_frame(state["csv_path"])
+        plan = inquiry_planner.make_plan(state["question_text"], df)
+    except (me.FormulaError, OSError, UnicodeDecodeError, ValueError):
+        return False
+    return plan.ok and plan.engine != "temporal"
 
 
 def apply_budget(route: str) -> dict:
@@ -173,6 +246,7 @@ def router_node(state: AgentState) -> dict:
         from app.agents import llm_client
 
         decision = decide(state["question_text"], state["profile"], resolution, forced,
+                          read_data=lambda: me.load_frame(state["csv_path"]),
                           model_available=llm_client.provider_available("submit_understanding"))
         if (decision["route"] in ("statistical", "standard") and forced is None and config.COMPARISON_ROUTE_ENABLED
                 and config.COMPARISON_MODEL_PLANNER and comparison.asks_for_comparison(state["question_text"])
@@ -183,6 +257,9 @@ def router_node(state: AgentState) -> dict:
             if proposed is not None:
                 decision = {**decision, "route": "comparison", "spec": proposed,
                             "reasons": decision["reasons"] + ["a model proposed a comparison plan, and it passed validation"]}
+        if decision["route"] == "inquiry" and forced is None and not _inquiry_can_run(state):
+            decision = {**decision, "route": decision.get("otherwise", "statistical"),
+                        "reasons": decision["reasons"] + ["the investigation engine could not read the question"]}
         if question is not None:
             question.route = decision["route"]
             if decision["route"] == "clarify":

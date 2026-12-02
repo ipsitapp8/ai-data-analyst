@@ -16,6 +16,7 @@ No step here asks a language model for a number.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from app import scenario_explain, scenario_sensitivity, scenario_sim, scenario_solve, scenario_verify, scenarios
@@ -159,3 +160,43 @@ def _follow_up(result: dict, name: str, question: str) -> str:
     if base == new:
         return head + " The inputs that changed offset each other exactly."
     return head + " " + " ".join(drivers) + " This describes the arithmetic of the numbers you set; it does not say why those inputs would move."
+
+
+def dataset_change(df, column: str, change_pct: float, aggregation: str = "sum", group_by: str | None = None) -> dict:
+    """A transparent dataset-backed what-if: change one numeric column by a stated percentage,
+    then recompute a supported aggregate. This is arithmetic simulation, not causal inference or ML prediction."""
+    import pandas as pd
+    from app.analyst.data import kind_of
+    if column not in df.columns:
+        raise ScenarioError(f"'{column}' is not a column in this dataset")
+    if kind_of(df[column]) != "numeric":
+        raise ScenarioError(f"'{column}' must be an existing numeric dataset column")
+    if isinstance(change_pct, bool) or not isinstance(change_pct, (int, float)) or not math.isfinite(float(change_pct)) or abs(float(change_pct)) > 1000:
+        raise ScenarioError("The percentage change must be a finite number between -1000 and 1000")
+    if aggregation not in ("sum", "mean", "median", "min", "max"):
+        raise ScenarioError("Supported what-if aggregations are sum, mean, median, min and max")
+    if group_by is not None and group_by not in df.columns:
+        raise ScenarioError(f"'{group_by}' is not a column in this dataset")
+    base = pd.to_numeric(df[column], errors="coerce")
+    changed = base * (1.0 + float(change_pct) / 100.0)
+    work = pd.DataFrame({"_baseline": base, "_scenario": changed})
+    if group_by is not None:
+        work[group_by] = df[group_by]
+        grouped = work.groupby(group_by, dropna=False)
+        rows = []
+        for key, part in grouped:
+            a, b = part["_baseline"].dropna(), part["_scenario"].dropna()
+            fn = getattr(a, aggregation); gn = getattr(b, aggregation)
+            av, bv = (float(fn()), float(gn())) if len(a) and len(b) else (None, None)
+            rows.append({"group": str(key), "baseline": av, "scenario": bv,
+                         "absolute_change": None if av is None else bv - av,
+                         "percentage_change": None if av in (None, 0) else (bv - av) / abs(av) * 100})
+        result = {"groups": rows}
+    else:
+        a, b = base.dropna(), changed.dropna()
+        av, bv = (float(getattr(a, aggregation)()), float(getattr(b, aggregation)())) if len(a) and len(b) else (None, None)
+        result = {"baseline": av, "scenario": bv, "absolute_change": None if av is None else bv - av,
+                  "percentage_change": None if av in (None, 0) else (bv - av) / abs(av) * 100}
+    return {"kind": "dataset_change", "status": "computed", "column": column, "aggregation": aggregation,
+            "group_by": group_by, "change_pct": float(change_pct), "rows_used": int(base.notna().sum()),
+            "interpretation": "A deterministic percentage adjustment to the selected column; not a causal estimate or forecast.", **result}

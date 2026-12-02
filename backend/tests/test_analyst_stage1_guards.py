@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from app.analyst import scope
 from app.analyst import intent, orchestrator, semantics
 from app.analyst.data import load_table
 
@@ -30,6 +31,12 @@ AMBITION = os.path.join(os.path.dirname(__file__), "..", "..", "Ambition Box.csv
 
 
 # ------------------------------------------------------------------ data --
+@pytest.fixture(autouse=True)
+def _pinned_today(monkeypatch):
+    """The data is generated relative to TODAY, so the product's clock is pinned to the same day."""
+    monkeypatch.setattr(scope, "today", lambda: TODAY)
+
+
 def _tickets(rng):
     n = 360
     d = pd.DataFrame({"ticket_id": np.arange(50001, 50001 + n),

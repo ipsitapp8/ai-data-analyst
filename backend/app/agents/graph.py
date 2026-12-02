@@ -6,6 +6,7 @@
        │─────comparison──> compare ───────────────────────────> END
        │─────hypothesis──> hypothesis ────────────────────────> END
        │                       └──no model at step 1──> investigate
+       │─────inquiry─────> inquiry ───────────────────────────> END
        └─────otherwise───> triage ──rejected──────────────────> END
                               │
                            planner <──────── prepare_revision <──┐
@@ -36,6 +37,7 @@ from app.agents.dashboard import compile_node, publish_node, route_after_verify,
 from app.agents.deterministic import compare_node, fast_node, investigate_node
 from app.agents.executor import executor_node
 from app.agents.hypothesis import hypothesis_node
+from app.agents.inquiry import inquiry_node
 from app.agents.planner import planner_node
 from app.agents.router import router_node
 from app.agents.state import AgentState, mark_terminal
@@ -83,6 +85,8 @@ def route_after_router(state: AgentState) -> str:
         return "hypothesis"
     if route == "comparison":
         return "compare"
+    if route in ("inquiry", "inquiry_hypothesis"):
+        return "inquiry"
     return "triage"
 
 
@@ -127,7 +131,7 @@ def build_graph():
         ("executor", executor_node), ("critic", critic_node), ("prepare_revision", prepare_revision_node),
         ("compile", compile_node), ("verify", verify_node), ("publish", publish_node),
         ("fast", fast_node), ("investigate", investigate_node), ("hypothesis", hypothesis_node),
-        ("compare", compare_node),
+        ("compare", compare_node), ("inquiry", inquiry_node),
     ):
         graph.add_node(name, _traced(name, fn))
 
@@ -135,11 +139,12 @@ def build_graph():
     graph.add_conditional_edges(
         "router", route_after_router,
         {"clarify": END, "fast": "fast", "investigate": "investigate", "hypothesis": "hypothesis", "compare": "compare",
-         "triage": "triage"},
+         "inquiry": "inquiry", "triage": "triage"},
     )
     graph.add_conditional_edges("hypothesis", route_after_hypothesis, {"investigate": "investigate", "done": END})
     graph.add_edge("fast", END)
     graph.add_edge("compare", END)
+    graph.add_edge("inquiry", END)
     graph.add_edge("investigate", END)
     graph.add_conditional_edges(
         "triage", route_after_triage,

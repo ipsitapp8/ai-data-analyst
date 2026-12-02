@@ -247,7 +247,7 @@ def parse(question: str, profile: dict, resolved_metrics: list[dict] | None = No
         if trace is not None:
             trace.set_reason("the formula read is not valid")
         return None
-    if me.validate_against_profile(parsed, profile):
+    if me.validate_against_profile(parsed, profile, labels_ok=True):     # codes are routed to a count by the router, not refused here
         if trace is not None:
             trace.set_reason("the formula read does not fit this dataset")
         return None

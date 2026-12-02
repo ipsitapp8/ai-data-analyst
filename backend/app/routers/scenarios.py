@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,7 @@ from app import (provenance, scenario_evidence, scenario_library, scenario_nl, s
                  scenario_sim, scenario_solve, scenario_time, scenario_verify, scenarios)
 from app.database import get_db
 from app.dataset_versions import latest_version
-from app.models import DatasetVersion, Scenario, ScenarioEvidence, Team, User
+from app.models import DatasetVersion, Scenario, ScenarioEvidence, SemanticMetric, Team, User
 from app.routers._common import team_dataset
 from app.routers._text import refuse_nul
 from app import rate_limit
@@ -90,8 +91,11 @@ class ScenarioSave(EvaluateRequest):
     name: str = Field(min_length=1, max_length=120)
     dataset_id: int | None = None
     simulation: SimulationOptions | None = None
-    # Where the baseline came from (dataset version, period, filters, mapping), kept with the scenario.
+    # Where the baseline came from (dataset version, period, filters, mapping), kept with the scenario. `taken_with` may name the
+    # metric versions the baseline was computed with ({input: {metric_id, metric_version}}); the server records its own lineage.
     baseline_source: dict[str, Any] | None = None
+    # An update that carries an out-of-date baseline forward is refused unless this says it is meant.
+    keep_outdated_baseline: bool = False
 
 
 def resolve_model(db: Session, team: Team, ref: str):
@@ -319,9 +323,12 @@ def compare_periods(payload: ComparePeriodsRequest, db: Session = Depends(get_db
         out = scenario_time.compare_periods(model, sides["a"]["inputs"], sides["b"]["inputs"], payload.assumptions)
     except scenarios.ScenarioError as e:
         raise HTTPException(400, str(e)) from e
-    out["verification"] = scenario_verify.safe(scenario_verify.verify_period_comparison, out, scenarios._model(model))
+    out["verification"] = scenario_verify.with_baselines(
+        scenario_verify.safe(scenario_verify.verify_period_comparison, out, scenarios._model(model)),
+        [(f"Period {k.upper()}", v) for k, v in sides.items()])
     out["periods"] = {k: {"period": v["period"], "sources": v["sources"], "rows_used": v["rows_used"],
-                          "baseline_verification": v["verification"]} for k, v in sides.items()}
+                          "baseline_verification": v["verification"],
+                          "reconciliation": v.get("reconciliation") or [], "caveats": v.get("caveats") or []} for k, v in sides.items()}
     return {**scenario_service.explained(out), "provenance": prov}
 
 
@@ -446,6 +453,64 @@ def _persist(db: Session, team: Team, user: User, kind: str, model, request: dic
     return scenario_evidence.out(row)
 
 
+class DatasetChangeRequest(BaseModel):
+    dataset_id: int
+    column: str = Field(min_length=1, max_length=200)
+    change_pct: float
+    aggregation: str = Field(default="sum", pattern="^(sum|mean|median|min|max)$")
+    group_by: str | None = Field(default=None, max_length=200)
+    dataset_version: int | None = Field(default=None, ge=1)
+
+
+@router.post("/dataset-change")
+def dataset_change(payload: DatasetChangeRequest, db: Session = Depends(get_db),
+                   team: Team = Depends(get_current_team)):
+    """Run a generic, dataset-backed percentage scenario. It changes only the named numeric column and
+    reports recomputed aggregates; it does not claim causality or train a predictive model."""
+    _, version, df, source = _versioned_frame(db, team, payload.dataset_id, payload.dataset_version)
+    try:
+        result = scenario_service.dataset_change(df, payload.column, payload.change_pct, payload.aggregation, payload.group_by)
+    except scenarios.ScenarioError as e:
+        raise HTTPException(400, str(e)) from e
+    result["dataset"] = source
+    return result
+
+
+class DatasetPredictionRequest(BaseModel):
+    dataset_id: int
+    target: str = Field(min_length=1, max_length=200)
+    features: list[str] = Field(min_length=1, max_length=30)
+    task: str | None = Field(default=None, pattern="^(classification|regression)$")
+    test_size: float = 0.25
+    seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    dataset_version: int | None = Field(default=None, ge=1)
+
+
+@router.post("/dataset-predict")
+def dataset_predict(payload: DatasetPredictionRequest, db: Session = Depends(get_db),
+                    team: Team = Depends(get_current_team)):
+    """Train/evaluate the shared ML engine on an explicitly selected target and predictor set.
+
+    Optional rows are hypothetical input records for prediction. The report includes held-out metrics and
+    a naive baseline; a model that does not beat that baseline is not presented as reliable.
+    """
+    from app.analyst import ml
+    _, version, df, source = _versioned_frame(db, team, payload.dataset_id, payload.dataset_version)
+    try:
+        trained = ml.train(df, payload.target, task=payload.task, features=payload.features,
+                           test_size=payload.test_size, seed=payload.seed)
+        result = ml.public(trained)
+        if payload.rows:
+            result["predictions"] = ml.predict(trained, payload.rows)
+    except ml.Unsuitable as e:
+        raise HTTPException(400, str(e)) from e
+    result["dataset"] = source
+    result["prediction_note"] = ("Predictions use the selected features only. Held-out metrics are compared with a naive baseline; "
+                                 "feature importance is not causal evidence.")
+    return result
+
+
 class AskRequest(BaseModel):
     message: str = Field(min_length=1, max_length=scenario_nl.MAX_MESSAGE)
     model: str
@@ -491,7 +556,58 @@ def goal_seek(payload: GoalSeekRequest, db: Session = Depends(get_db), user: Use
         raise HTTPException(400, str(e)) from e
 
 
-def _write(db: Session, team: Team, user: User, payload: ScenarioSave, row: Scenario | None, note: str) -> Scenario:
+def _same(a, b) -> bool:
+    return a is not None and b is not None and math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
+
+
+def _lineage(db: Session, team: Team, payload: ScenarioSave, model, dataset, df, version, source: dict,
+             prior: tuple[dict, dict] | None) -> dict:
+    """Which approved metric definitions gave the baseline inputs of a custom model, worked out on the server.
+
+    A value that is unchanged from the scenario it comes from keeps the definition recorded there, so copying or editing a
+    scenario never makes an old baseline look new. Otherwise an input counts as taken from a metric when the value matches what
+    that metric gives on this data now, or when the caller says which version it was taken with."""
+    if not isinstance(model, dict):
+        return {}
+    bound = {name: r["source"] for name, r in model["custom"]["definition"]["inputs"].items()
+             if (r.get("source") or {}).get("type") in ("metric", "term")}
+    if not bound:
+        return {}
+    old_lineage, old_baseline = prior or ({}, {})
+    stated = source.pop("taken_with", None) or {}
+    try:
+        period = scenario_time.parse_period(source.get("period"))
+        filters = [*scenario_time.period_filters(source.get("date_column"), period),
+                   *[f for f in (source.get("filters") or []) if isinstance(f, dict)]]
+        now = scenario_model_store.derive_baseline(db, team.id, model, dataset.id, dataset.profile_json or {}, df, filters)
+    except (scenarios.ScenarioError, me.FormulaError, scenario_models.AmbiguousMetric, KeyError, TypeError, ValueError):
+        now = {"inputs": {}, "sources": {}}          # a definition that cannot be computed now cannot be claimed as the source
+    out = {}
+    for name in bound:
+        value = payload.baseline.get(name)
+        if name in old_lineage and _same(value, old_baseline.get(name)):
+            out[name] = old_lineage[name]
+            continue
+        given = stated.get(name) if isinstance(stated, dict) else None
+        if isinstance(given, dict) and isinstance(given.get("metric_id"), int) and isinstance(given.get("metric_version"), int):
+            metric = db.get(SemanticMetric, given["metric_id"])
+            if metric is not None and metric.team_id == team.id:
+                out[name] = {"metric_id": metric.id, "metric": metric.name, "metric_version": given["metric_version"]}
+                continue
+        found = (now["sources"] or {}).get(name) or {}
+        if found.get("source") == "semantic_metric" and _same(value, now["inputs"].get(name)):
+            out[name] = {k: found[k] for k in ("metric_id", "metric", "metric_version", "formula")}
+    return out
+
+
+def _prior(db: Session, team: Team, row: Scenario) -> tuple[dict, dict, dict]:
+    """What a copy or an edit inherits about where a saved baseline came from: (lineage, baseline, unrecorded inputs)."""
+    return (((row.adjustments_json or {}).get("baseline_source") or {}).get("lineage") or {}, row.baseline_json or {},
+            scenario_library.unrecorded_inputs(db, team.id, row))
+
+
+def _write(db: Session, team: Team, user: User, payload: ScenarioSave, row: Scenario | None, note: str,
+           prior: tuple[dict, dict, dict] | None = None) -> Scenario:
     """Recompute a scenario on the server and store it, as a new row or as the next revision of `row`. Each write seals fresh evidence;
     the sealed records of earlier revisions stay exactly as they were."""
     model = resolve_model(db, team, payload.model)
@@ -505,10 +621,27 @@ def _write(db: Session, team: Team, user: User, payload: ScenarioSave, row: Scen
     version_id = None
     source = None
     if payload.dataset_id is not None:
-        dataset, version, _, prov = _versioned_frame(db, team, payload.dataset_id,
-                                                     (payload.baseline_source or {}).get("dataset_version"))
+        dataset, version, df, prov = _versioned_frame(db, team, payload.dataset_id,
+                                                      (payload.baseline_source or {}).get("dataset_version"))
         version_id = version.id if version else None
         source = {**(payload.baseline_source or {}), "provenance": prov}
+        for key in ("lineage", "lineage_recorded", "unrecorded"):
+            source.pop(key, None)                    # never taken from the caller
+        if prior is None and row is not None:
+            prior = _prior(db, team, row)
+        lineage = _lineage(db, team, payload, model, dataset, df, version, source, prior[:2] if prior else None)
+        if lineage:
+            source["lineage"] = lineage
+        bound = scenario_library.metric_bindings(db, team.id, scenarios.model_key(model))
+        if bound:
+            source["lineage_recorded"] = True
+        if prior:
+            # a number carried over from a scenario that never recorded its metric version stays unrecorded
+            _, old_baseline, old_unrecorded = prior
+            carried = {name: saved for name, saved in old_unrecorded.items()
+                       if name in bound and name not in lineage and _same(payload.baseline.get(name), old_baseline.get(name))}
+            if carried:
+                source["unrecorded"] = carried
     if payload.baseline_source is not None and len(json.dumps(payload.baseline_source, default=str)) > 20_000:
         raise HTTPException(413, "The baseline source is too large")
     revision = ((row.adjustments_json or {}).get("revision", 1) + 1) if row is not None else 1
@@ -641,10 +774,35 @@ def edit_scenario(scenario_id: int, payload: ScenarioSave, db: Session = Depends
     """Replace a saved scenario's settings. It is recalculated on the server, its revision number goes up, and new evidence is sealed.
     Evidence sealed for earlier revisions is kept as it was, so the history of what was saved stays checkable."""
     row = _owned(db, team, scenario_id)
+    if not payload.keep_outdated_baseline:
+        stale = scenario_library.freshness(db, team.id, row)
+        marked = stale.get("baseline_outdated") or stale.get("baseline_unverified")
+        if marked and _carries_old_baseline(db, team, payload, row):
+            problem, kind = ("is out of date", "out-of-date") if stale.get("baseline_outdated") else ("cannot be verified", "unverified")
+            raise HTTPException(409, f"The baseline of this scenario {problem}. " + " ".join(stale["reasons"])
+                                + " Take the baseline again from the current data, or confirm that the old one is to be kept (in the "
+                                f"app, tick 'Keep the {kind} baseline when updating'; through the API, set keep_outdated_baseline).")
     _write(db, team, user, payload, row, f"revision {(row.adjustments_json or {}).get('revision', 1) + 1}")
     db.commit()
     db.refresh(row)
     return _out(row, fresh=scenario_library.freshness(db, team.id, row))
+
+
+def _carries_old_baseline(db: Session, team: Team, payload: ScenarioSave, row: Scenario) -> bool:
+    """Whether an update would save the same starting numbers, from the same data version, as the scenario holds now. A baseline
+    re-taken from newer data or newer definitions has different numbers or a different version."""
+    old = row.baseline_json or {}
+    same_numbers = set(payload.baseline) >= set(old) and all(_same(payload.baseline.get(k), v) for k, v in old.items())
+    if payload.dataset_id != row.dataset_id:
+        return same_numbers
+    pinned = db.get(DatasetVersion, row.dataset_version_id) if row.dataset_version_id else None
+    wanted = (payload.baseline_source or {}).get("dataset_version")
+    if wanted is None:
+        dataset = team_dataset(db, team, payload.dataset_id) if payload.dataset_id is not None else None
+        latest = latest_version(db, dataset) if dataset else None
+        wanted = latest.version_number if latest else None
+    newer_data = pinned is not None and wanted is not None and wanted != pinned.version_number
+    return same_numbers and not newer_data
 
 
 class DuplicateRequest(BaseModel):
@@ -682,7 +840,8 @@ def duplicate_scenario(scenario_id: int, payload: DuplicateRequest | None = None
                         sensitivity_pct=adj.get("sensitivity_pct", 10.0), spread_pct=adj.get("spread_pct"), dataset_id=src.dataset_id,
                         simulation=SimulationOptions(**adj["simulation"]) if adj.get("simulation") else None,
                         baseline_source=source or None)
-    row = _write(db, team, user, body, None, f"copied from scenario {src.id}")
+    row = _write(db, team, user, body, None, f"copied from scenario {src.id}",
+                 prior=_prior(db, team, src))
     db.commit()
     db.refresh(row)
     return _out(row, fresh=scenario_library.freshness(db, team.id, row))
@@ -691,6 +850,35 @@ def duplicate_scenario(scenario_id: int, payload: DuplicateRequest | None = None
 class RebaseRequest(BaseModel):
     dataset_version: int | None = Field(default=None, ge=1)   # default: the newest version
     name: str | None = Field(default=None, max_length=120)
+
+
+def _differs_on_same_data(db: Session, team: Team, ask, model, src: Scenario, pinned: DatasetVersion,
+                          derived: dict | None) -> dict | None:
+    """The inputs that today's calculation gives differently from the saved ones on the very data the scenario was saved
+    with: {input: {saved, recalculated}}. Empty when they agree; None when that data can no longer be worked from."""
+    if derived is None:
+        try:
+            dataset, version, df, _ = _versioned_frame(db, team, src.dataset_id, pinned.version_number)
+            derived = _baseline_for(db, team, ask, model, dataset, df, version)
+        except HTTPException:
+            return None
+    return {k: {"saved": saved, "recalculated": float(now)} for k, saved in (src.baseline_json or {}).items()
+            if (now := (derived["inputs"] or {}).get(k)) is not None and not _same(now, saved)}
+
+
+def _definition_note(differs: dict | None, version: int) -> str | None:
+    """What to say when a recalculation changes more than the data. The saved scenario holds numbers, not the formulas that
+    produced them, so an earlier calculation cannot be reapplied to newer data."""
+    if differs is None:
+        return (f"Data version {version}, which the original was saved with, could not be worked from, so it cannot be said "
+                "how much of any change comes from new data and how much from how the inputs are calculated.")
+    if not differs:
+        return None
+    listed = "; ".join(f"{k}: saved {v['saved']:,.4g}, calculated today {v['recalculated']:,.4g}" for k, v in differs.items())
+    return (f"On the same data (version {version}), today's calculation does not give the saved inputs ({listed}). Part of the "
+            "change therefore comes from how these figures are obtained, not from new data: they were typed in, or worked out by "
+            "an earlier definition (for example a price before discounts). A saved scenario keeps its numbers but not the "
+            "formulas behind them, so the earlier definition cannot be reapplied to the newer data.")
 
 
 @router.post("/{scenario_id}/rebase", status_code=201)
@@ -710,14 +898,19 @@ def rebase_scenario(scenario_id: int, payload: RebaseRequest | None = None, db: 
         raise HTTPException(410, "The dataset version this scenario was built from is no longer available")
     wanted = payload.dataset_version if payload else None
     dataset, version, df, prov = _versioned_frame(db, team, src.dataset_id, wanted)
-    if version is None or version.id == pinned.id:
+    redefined = scenario_library.definition_changes(db, team.id, src) \
+        or scenario_library.unverified_definitions(db, team.id, src)
+    if version is None or (version.id == pinned.id and not redefined):
         raise HTTPException(400, f"This scenario already uses version {pinned.version_number}; choose another version")
     old_source = dict(adj.get("baseline_source") or {})
     old_source.pop("provenance", None)
+    for key in ("lineage", "lineage_recorded", "unrecorded"):
+        old_source.pop(key, None)                    # the baseline is derived afresh
     model = resolve_model(db, team, src.model)
     ask = SimpleNamespace(mapping=old_source.get("mapping") or {}, filters=[f for f in (old_source.get("filters") or []) if isinstance(f, dict)],
                           overrides={}, date_column=old_source.get("date_column"), period=old_source.get("period"))
     derived = _baseline_for(db, team, ask, model, dataset, df, version)
+    differs = _differs_on_same_data(db, team, ask, model, src, pinned, derived if version.id == pinned.id else None)
     new_inputs, kept = {}, []
     for k, old in (src.baseline_json or {}).items():
         v = (derived["inputs"] or {}).get(k)
@@ -746,6 +939,7 @@ def rebase_scenario(scenario_id: int, payload: RebaseRequest | None = None, db: 
     return {"scenario": _out(row, fresh=scenario_library.freshness(db, team.id, row)), "original_id": src.id, "kept_from_saved": kept,
             "inputs": {k: {"was": (src.baseline_json or {}).get(k), "now": new_inputs[k]} for k in new_inputs},
             "from_version": pinned.version_number, "to_version": version.version_number, "analysis": scenario_library.compare(items),
+            "same_data_differences": differs, "definition_note": _definition_note(differs, pinned.version_number),
             "note": "The original scenario is unchanged. Inputs the data could not supply keep the values you saved."}
 
 

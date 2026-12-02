@@ -100,6 +100,20 @@ def _quantile_sample(values: np.ndarray) -> list[float]:
     return [float(v) for v in values[idx]]
 
 
+def _label_scale(df: pd.DataFrame, name) -> str | None:
+    """"code", "identifier" (only when its name says so) or None: the one reading of the column every page uses."""
+    from app import column_scale  # noqa: PLC0415 - column_scale reads the analyst semantics
+    try:
+        scale = column_scale.classify(df, name)
+    except Exception:                                # a column that cannot be read stays an ordinary number
+        return None
+    if scale is None:
+        return None
+    if scale.kind == column_scale.CODE:
+        return "code"
+    return "identifier" if column_scale.is_label(name, scale.kind) else None
+
+
 def build_snapshot(df: pd.DataFrame) -> dict:
     rows = int(len(df))
     duplicates = int(df.duplicated().sum()) if rows else 0
@@ -114,6 +128,20 @@ def build_snapshot(df: pd.DataFrame) -> dict:
             counts = present.astype(str).value_counts()
             entry["categories"] = {str(k): int(v) for k, v in counts.items()}
             entry["other"] = 0
+        elif pd.api.types.is_numeric_dtype(s) and _label_scale(df, name) == "code":
+            # a code is a label written in digits: its mean says nothing, so a change in it is a change in how often
+            # each code occurs (the same distribution comparison as for any category)
+            entry["kind"] = "categorical"
+            counts = present.astype(str).value_counts()
+            top = counts.head(TOP_CATEGORIES)
+            entry["categories"] = {str(k)[:120]: int(v) for k, v in top.items()}
+            entry["other"] = int(counts.iloc[TOP_CATEGORIES:].sum())
+            entry["unique"] = int(len(counts))
+            entry["scale"] = "code"
+        elif pd.api.types.is_numeric_dtype(s) and _label_scale(df, name) == "identifier":
+            entry["kind"] = "identifier"             # no mean, no distribution: a drift in identifiers means nothing
+            entry["scale"] = "identifier"
+            entry["unique"] = int(present.nunique())
         elif pd.api.types.is_numeric_dtype(s):
             entry["kind"] = "numeric"
             values = present.to_numpy(dtype=float)
@@ -224,6 +252,12 @@ def single_version_findings(snapshot: dict, thresholds: dict, now: dt.datetime |
     return out
 
 
+def _stored_kind(entry: dict) -> str | None:
+    """A code or identifier stored as numbers is still a numeric column for schema purposes (snapshots taken before
+    labels were told apart stored it as numeric, and that is not a type change)."""
+    return "numeric" if entry.get("scale") in ("code", "identifier") else entry.get("kind")
+
+
 def compare(new: dict, base: dict, thresholds: dict) -> dict:
     """Findings for `new` against `base`. Returns {"findings": [...], "skipped": [...]}."""
     findings, skipped = [], []
@@ -239,9 +273,9 @@ def compare(new: dict, base: dict, thresholds: dict) -> dict:
     shared = sorted(set(new_cols) & set(base_cols))
     for name in shared:
         b, n = base_cols[name], new_cols[name]
-        if b.get("kind") != n.get("kind"):
+        if _stored_kind(b) != _stored_kind(n):
             findings.append(_finding("schema", "type_changed", "high",
-                                     f"Column '{name}' changed from {b.get('kind')} to {n.get('kind')}. A numeric column "
+                                     f"Column '{name}' changed from {_stored_kind(b)} to {_stored_kind(n)}. A numeric column "
                                      "that became text usually means non-numeric values were introduced.", column=name))
         elif b.get("dtype") != n.get("dtype"):
             findings.append(_finding("schema", "dtype_changed", "info",

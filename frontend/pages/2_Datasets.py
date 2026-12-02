@@ -177,9 +177,14 @@ if datasets:
                 detail = ""
                 if c["kind"] == "numeric" and c.get("stats"):
                     s = c["stats"]
-                    if s.get("mean") is not None:
+                    if c.get("scale") in ("code", "identifier"):       # a label written as a number has no average
+                        what = "identifier" if c["scale"] == "identifier" else "codes"
+                        detail = f"{what}: {c.get('unique_count', '?')} different values, not averaged"
+                    elif s.get("mean") is not None:
                         detail = (f"min {s['min']:.2f} · max {s['max']:.2f} · "
                                   f"mean {s['mean']:.2f}")
+                        if c.get("scale") == "unclear":        # a few whole numbers whose name says nothing about them
+                            detail += " · unclear: ratings, counts or codes?"
                 elif c["kind"] == "categorical" and c.get("top_values"):
                     detail = ", ".join(f"{esc(t['value'])} ({t['count']})"
                                        for t in c["top_values"][:3])

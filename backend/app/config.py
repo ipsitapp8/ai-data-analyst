@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import warnings
 from pathlib import Path
@@ -46,6 +47,13 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.6-flash"
 # tried before failing over to Llama -- most 429s clear within a retry or two.
 GEMINI_RATE_LIMIT_RETRIES = int(os.getenv("GEMINI_RATE_LIMIT_RETRIES", "2"))
 GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS = int(os.getenv("GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS", "30"))
+# How long one request to a hosted model may take before it is given up on. Without a limit a connection that never
+# answers holds the run for ever (Gemini) or for ten minutes (the OpenAI-compatible client's default). Never below the
+# ten seconds Gemini requires. The default is well under INVESTIGATION_MODEL_WAIT_SECONDS, so that a request that hangs
+# is given up on while there is still time to ask the backup provider.
+LLM_REQUEST_TIMEOUT_SECONDS = max(10, int(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "45")))
+# Retries of one request to the backup provider (429, 5xx, connection errors), with growing waits.
+LLAMA_RETRIES = max(0, int(os.getenv("LLAMA_RETRIES", "2")))
 
 # --- Llama (Critic only) ---
 # A second, different model family for the Critic's independent verification --
@@ -55,6 +63,24 @@ GEMINI_RATE_LIMIT_MAX_WAIT_SECONDS = int(os.getenv("GEMINI_RATE_LIMIT_MAX_WAIT_S
 LLAMA_API_KEY = _secret("LLAMA_API_KEY")
 LLAMA_MODEL = os.getenv("LLAMA_MODEL", "").strip() or "Llama-4-Maverick-17B-128E-Instruct-FP8"
 LLAMA_BASE_URL = os.getenv("LLAMA_BASE_URL", "").strip() or "https://api.llama.com/compat/v1/"
+
+
+def _is_template_value(value: str) -> bool:
+    """A value copied from .env.example ("your-llama-api-key-here") is not a key."""
+    return bool(re.search(r"^(?:your[-_ ]|change[-_ ]?me|replace|todo|xxx|<)|[-_]here$", value.strip(), re.IGNORECASE))
+
+
+if _is_template_value(LLAMA_API_KEY):
+    LLAMA_API_KEY = ""
+
+# The backup provider speaks the OpenAI protocol, and Groq does. With no usable LLAMA_API_KEY but a GROQ_API_KEY, the backup is
+# Groq: nothing is asked of the Llama key, and the model and endpoint are Groq's (the saved LLAMA_MODEL names a Meta model that Groq
+# does not serve). LLAMA_API_KEY, when it is a real key, always wins.
+BACKUP_PROVIDER = "llama"
+GROQ_MODEL = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-120b"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+if not LLAMA_API_KEY and _secret("GROQ_API_KEY") and not _is_template_value(_secret("GROQ_API_KEY")):
+    LLAMA_API_KEY, LLAMA_MODEL, LLAMA_BASE_URL, BACKUP_PROVIDER = _secret("GROQ_API_KEY"), GROQ_MODEL, GROQ_BASE_URL, "groq"
 
 # --- Further provider keys (loaded only) ---
 # Read from the environment so they are available to the backend; nothing routes to these
@@ -249,6 +275,9 @@ HYP_MAX_SECONDS = int(os.getenv("HYP_MAX_SECONDS", "240"))
 HYP_MAX_TOKENS = int(os.getenv("HYP_MAX_TOKENS", "80000"))
 HYP_MAX_HYPOTHESES = int(os.getenv("HYP_MAX_HYPOTHESES", "6"))
 HYP_MAX_ROUNDS = int(os.getenv("HYP_MAX_ROUNDS", "4"))
+# The longest an investigation waits for one model reply, retries and failover included. It is shortened further when
+# the run's own time limit is nearer, so that the computed results are still saved and shown.
+INVESTIGATION_MODEL_WAIT_SECONDS = int(os.getenv("INVESTIGATION_MODEL_WAIT_SECONDS", "120"))
 # Dimensions the engine decomposes on its own before any hypothesis is proposed.
 HYP_SCAN_DIMENSIONS = int(os.getenv("HYP_SCAN_DIMENSIONS", "4"))
 # Evidence rules (see docs/HYPOTHESIS_ENGINE.md). A change smaller than

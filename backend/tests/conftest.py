@@ -31,6 +31,7 @@ os.environ["JOB_WORKERS"] = "0"
 # a model patch the call or use the scripted provider.
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["LLAMA_API_KEY"] = ""
+os.environ["GROQ_API_KEY"] = ""   # the backup provider falls back to Groq when only that key is set
 # Explicitly blank, not just "unset": dotenv doesn't override a key that's
 # already present in os.environ (even set to ""), so this is what actually
 # stops a developer's real SMTP_USER/SMTP_PASSWORD in their local .env from
@@ -78,6 +79,15 @@ def _reset_rate_limits():
 
 
 import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _forget_spent_gemini_quota():
+    """Gemini's spent daily quota is remembered for a while (so it is not asked again); one test's must not reach the next."""
+    from app.agents import llm_client
+    llm_client.reset_gemini_quota_memory()
+    yield
+    llm_client.reset_gemini_quota_memory()
 
 
 @pytest.fixture(autouse=True)

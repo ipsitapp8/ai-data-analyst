@@ -31,7 +31,7 @@ TOOLS: dict[str, dict[str, tuple]] = {
     "describe_dataset": {},
     "compute_metric": {"aggregation": ("agg", True, None), "column": ("column", False, None),
                        "filters": ("filters", False, None), "group_by": ("column", False, "groupable"),
-                       "order": ("order", False, None)},
+                       "order": ("order", False, None), "per": ("column", False, None)},
     "describe_column": {"column": ("column", True, "numeric"), "filters": ("filters", False, None)},
     "compare_groups": {"outcome": ("column", True, None), "group": ("column", True, "categorical"),
                        "filters": ("filters", False, None)},
@@ -42,7 +42,8 @@ TOOLS: dict[str, dict[str, tuple]] = {
                   "kind": ("enum:where,increase", False, None)},
     "budget_scenario": {"change_pct": ("number", True, None), "focus": ("str", False, None),
                         "group": ("column", False, "categorical")},
-    "random_forest": {"target": ("column", True, None), "task": ("enum:classification,regression", False, None)},
+    "random_forest": {"target": ("column", True, None), "task": ("enum:classification,regression", False, None),
+                      "features": ("columns", False, None)},
     "feature_importance": {},
     "predict": {"rows": ("rows", True, None)},
 }
@@ -56,7 +57,7 @@ DESCRIPTIONS = {
     "business_performance": "spend, revenue, ROI, CAC and conversion rate per area or campaign, with the focus compared to the rest",
     "recommend": "evidence-based recommendation for an area (kind=where: next campaign; kind=increase: budget increase)",
     "budget_scenario": "what a budget change would mean under stated assumptions (not a forecast)",
-    "random_forest": "train and evaluate a Random Forest classifier or regressor for a target column",
+    "random_forest": "train and evaluate a Random Forest classifier or regressor for a target column; optional features restrict the predictors exactly",
     "feature_importance": "importance of each input in the most recently trained Random Forest",
     "predict": "predict the target for new rows with the most recently trained Random Forest",
 }
@@ -307,8 +308,32 @@ def _filtered(df, filters):
     return me.apply_filters(df, filters) if filters else df
 
 
+def _scale_caveat(df, col, agg):
+    """A sentence for an average, total or middle of a column whose numbers may not be quantities (no digits, so every
+    figure in the answer stays one the calculation produced), or None."""
+    if not col or agg not in ("sum", "avg", "mean", "median") or col not in df.columns:
+        return None
+    from app import column_scale
+    scale = column_scale.classify(df, col)
+    if scale is None:
+        return None
+    if scale.kind == column_scale.UNCLEAR:
+        return (f"'{col}' holds a few whole numbers and its name does not say whether they are ratings, counts or category "
+                "codes; this figure assumes they are quantities. If they are codes, count and group by them instead.")
+    if scale.kind == column_scale.ORDINAL:
+        return f"'{col}' is an ordered scale, so this figure assumes its steps are equally spaced."
+    return None
+
+
 def _compute_metric(df, a, memory):
     agg, col, filters, group = a["aggregation"], a.get("column"), a.get("filters"), a.get("group_by")
+    if a.get("per"):                      # each one's records added up first, then averaged across them (app.analyst.per_entity)
+        from app.analyst import per_entity
+        from app.analyst.scope import valid_records
+        frame, excluded = valid_records(df, [col])
+        out = per_entity.compute(_filtered(frame, filters), a)
+        out["excluded"] = [x for x in excluded if not x.get("kept")]
+        return out
     from app.analyst.scope import valid_records
     excluded = []
     if col and agg not in ("count", "count_distinct") and col in df.columns:
@@ -330,7 +355,8 @@ def _compute_metric(df, a, memory):
             groups = [{"group": str(k), "value": f(g[col]), "rows": int(len(g))} for k, g in data.groupby(group)]
             total_groups = len(groups)
         else:
-            return {"aggregation": agg, "column": col, "value": f(data[col]), "rows": int(len(data)), "filters": filters or []}
+            return {"aggregation": agg, "column": col, "value": f(data[col]), "rows": int(len(data)), "filters": filters or [],
+                    "scale_note": _scale_caveat(df, col, agg)}
     else:
         formula = "count()" if agg == "count" and not col else f'{agg}("{col}")'
         r = me.evaluate(df, formula, filters or [], [group] if group else None, order=a.get("order", "desc"))
@@ -341,7 +367,7 @@ def _compute_metric(df, a, memory):
                 g_["value"] = None if g_.get("value") is None else int(round(g_["value"]))
         if not group:
             return {"aggregation": agg, "column": col, "value": r["value"], "rows": r["rows"], "filters": filters or [],
-                    "excluded": excluded}
+                    "excluded": excluded, "scale_note": _scale_caveat(df, col, agg)}
         groups = [{"group": str(g["key"][group]), "value": g["value"], "rows": g["rows"]} for g in r["groups"]]
         total_groups = r.get("groups_total", len(groups))
     rev = a.get("order", "desc") == "desc"
@@ -351,7 +377,7 @@ def _compute_metric(df, a, memory):
     return {"aggregation": agg, "column": col, "group_by": group, "groups": groups, "filters": filters or [],
             "excluded": excluded,
             "top": groups[0] if groups else None, "groups_total": total_groups, "tied_at_top": ties,
-            "no_group_value": no_group}
+            "no_group_value": no_group, "scale_note": _scale_caveat(df, col, agg)}
 
 
 def _describe_column(df, a, memory):
@@ -508,8 +534,8 @@ def _random_forest(df, a, memory):
     # Split and seed come from the user's own words for this turn (orchestrator.ml_options),
     # not from the planner: the planner's tool schema is unchanged.
     opts = memory.get("_ml_options") or {}
-    trained = ml.train(df, a["target"], a.get("task"), test_size=opts.get("test_size", ml.TEST_SIZE),
-                       seed=opts.get("seed", ml.SEED))
+    trained = ml.train(df, a["target"], a.get("task"), features=a.get("features"),
+                       test_size=opts.get("test_size", ml.TEST_SIZE), seed=opts.get("seed", ml.SEED))
     memory["model"] = trained
     return ml.public(trained)
 

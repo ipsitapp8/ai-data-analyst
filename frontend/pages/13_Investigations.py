@@ -1,19 +1,24 @@
-"""Root cause — where a change in a metric came from: segment contributions,
-price versus volume, tested hypotheses, and what could not be established."""
+"""Root cause — ask why about any dataset. A change between two periods is
+located in segments, price and volume; any other question is answered with
+group comparisons, relationships and tests. Each report separates what was
+measured from what could not be established."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
-from api_client import (ApiError, ask_investigation, create_hypothesis_investigation, create_investigation, get_investigation,
-                        get_investigation_statistics, list_datasets, list_investigations, list_metrics)
+import investigation_view as view
+from api_client import (ApiError, create_investigation, get_investigation, get_investigation_statistics, list_datasets,
+                        list_investigations, list_metrics)
 from style.theme import (DASHBOARD_TOKENS, badge, esc, figure_from_json, html, page_header, page_setup, plot, render_sidebar,
                          require_active_team)
 
 page_setup("Root cause")
 render_sidebar("investigations")
 require_active_team("Root-cause investigations")
-page_header("Root-cause investigations", "Locate where a metric changed. Descriptive evidence, clearly separated from cause.")
+view.page_styles()
+page_header("Root-cause investigations", "Ask why a figure is what it is, how groups differ or where it changed. "
+            "Descriptive evidence, clearly separated from cause.")
 
 try:
     datasets = list_datasets()
@@ -21,63 +26,48 @@ try:
     metrics = [m for m in list_metrics() if m["status"] == "approved"]
 except ApiError as e:
     st.error(f"Backend unreachable: {e}")
+    st.button("Retry", key="inv_retry_load")
     st.stop()
 
-with st.expander("New investigation", expanded=not listing["investigations"]):
+follow_dataset = st.session_state.pop("inv_follow_dataset", None)
+if follow_dataset is not None:
+    target = next((d for d in datasets if d["id"] == follow_dataset), None)
+    if target is not None:
+        st.session_state["inv_ds"] = target
+following = bool(st.session_state.get("inv_parent"))
+
+with st.expander("New investigation", expanded=following or not st.session_state.get("investigation_id")):
     if not datasets:
         st.info("Upload a dataset first.")
+        if st.button("Go to Datasets  →", key="inv_go_datasets"):
+            st.switch_page("pages/2_Datasets.py")
     else:
-        ds = st.selectbox("Dataset", datasets, format_func=lambda d: d["filename"], key="inv_ds")
+        ds = st.selectbox("Dataset", datasets, format_func=lambda d: d["filename"], key="inv_ds", on_change=view.reset_question)
         cols = ds["profile"].get("columns", [])
         time_cols = [c["name"] for c in cols if c.get("kind") == "datetime"]
         numeric = [c["name"] for c in cols if c.get("kind") == "numeric"]
         categorical = [c["name"] for c in cols if c.get("kind") == "categorical"]
-        if not time_cols:
-            st.warning("This dataset has no date column, so two periods cannot be compared.")
-            st.caption("A root-cause investigation compares a metric between two periods. Upload a version of this dataset "
-                       "with a date column (order date, event date) to use it.")
-        elif not numeric:
-            st.warning("This dataset has no numeric column, so there is no metric whose change could be measured.")
-        else:
-            if not categorical:
-                st.info("This dataset has no categorical column (region, product, channel). The change can be measured and "
-                        "tested, but not located in any segment.")
-            html('<div class="ds-section-title">Ask why</div>')
-            why = st.text_area("Question", key="inv_question", height=70,
-                               placeholder="Why did revenue drop in the last two months?", label_visibility="collapsed")
-            st.caption("Name a numeric column and, if you like, a period: “last month”, “the last 14 days”, “in March”. "
-                       "Periods are read against the dataset's own dates.")
-            too_short = len((why or "").strip()) < 8
-            if st.button("Investigate  →", type="primary", key="inv_ask_go", disabled=too_short):
-                try:
-                    out = ask_investigation(ds["id"], why.strip())
-                    st.session_state["active_question_id"] = out["question_id"]
-                    st.session_state["investigation_id"] = out["investigation_id"]
-                    st.switch_page("pages/3_Analyses.py")
-                except ApiError as e:
-                    st.error(str(e))
-            st.caption("The button above uses no AI model: every figure is computed from your data. The one below also has a "
-                       "model propose competing hypotheses, each tested by a fixed analysis; it needs a configured model provider.")
-            if st.button("Investigate with hypotheses  →", key="inv_why_go", disabled=too_short):
-                try:
-                    out = create_hypothesis_investigation(ds["id"], why.strip())
-                    st.session_state["active_question_id"] = out["question_id"]
-                    st.session_state["investigation_id"] = out["investigation_id"]
-                    st.switch_page("pages/3_Analyses.py")
-                except ApiError as e:
-                    st.error(str(e))
-            html('<div class="ds-section-title" style="margin-top:14px;">Or specify the metric yourself (no model)</div>')
+        profile = view.dataset_profile(ds)
+        if profile:
+            view.dataset_summary(profile)
+        view.question_box(ds, profile)
+        if time_cols and numeric:
+            html('<div class="ds-section-title" style="margin-top:14px;">Or compare two periods of a metric you specify (no model)</div>')
             usable = [m for m in metrics if m.get("dataset_id") in (None, ds["id"])]
             source = st.radio("Metric", ["A column", "An approved metric", "A formula"], horizontal=True, key="inv_src")
-            formula, label = "", ""
-            if source == "A column" and numeric:
+            formula, label, metric_filters = "", "", []
+            if source == "A column":
                 agg = st.selectbox("Aggregation", ["sum", "avg", "count", "median"], key="inv_agg")
                 col = st.selectbox("Column", numeric, key="inv_col")
                 formula, label = f'{agg}("{col}")', f"{agg.title()} of {col}"
             elif source == "An approved metric":
                 if usable:
-                    m = st.selectbox("Approved metric", usable, format_func=lambda m: f"{m['name']} = {m['formula']}", key="inv_metric")
-                    formula, label = m["formula"], m["name"]
+                    def definition(m: dict) -> str:
+                        only = " and ".join(f"{f['column']} {f['op']} {f['value']}" for f in m.get("filters") or [])
+                        return f"{m['name']} = {m['formula']}" + (f" where {only}" if only else "")
+
+                    m = st.selectbox("Approved metric", usable, format_func=definition, key="inv_metric")
+                    formula, label, metric_filters = m["formula"], m["name"], m.get("filters") or []     # the whole definition
                 else:
                     st.caption("No approved metric applies to this dataset. Define one on the Semantic layer page.")
             else:
@@ -97,14 +87,14 @@ with st.expander("New investigation", expanded=not listing["investigations"]):
                 b0 = p3.date_input("Later period: from", key="inv_b0")
                 b1 = p4.date_input("Later period: to", key="inv_b1")
                 pa, pb = [a0.isoformat(), a1.isoformat()], [b0.isoformat(), b1.isoformat()]
-            if st.button("Investigate  →", type="primary", key="inv_go", disabled=not formula):
+            if st.button("Compare these periods  →", key="inv_go", disabled=not formula):
                 try:
                     out = create_investigation({"dataset_id": ds["id"], "formula": formula, "label": label,
-                                                "time_column": time_col, "dimensions": dims or None,
+                                                "time_column": time_col, "dimensions": dims or None, "filters": metric_filters,
                                                 "period_a": pa, "period_b": pb})
                     st.session_state["active_question_id"] = out["question_id"]
-                    st.session_state["investigation_id"] = out["investigation_id"]
-                    st.switch_page("pages/3_Analyses.py")
+                    st.session_state["investigation_id"] = st.session_state["inv_show"] = out["investigation_id"]
+                    st.rerun()
                 except ApiError as e:
                     st.error(str(e))
     st.caption("Asking a “why did … change?” question on the Analyses page starts an investigation automatically.")
@@ -116,33 +106,55 @@ if not rows:
 
 STATUS = {"complete": ("Complete", "verified"), "inconclusive": ("Inconclusive", "warn"), "failed": ("Failed", "error"),
           "queued": ("Queued", "running"), "running": ("Running", "running")}
-pick = st.selectbox("Investigation", rows, key="inv_pick",
-                    index=next((i for i, r in enumerate(rows) if r["id"] == st.session_state.get("investigation_id")), 0),
-                    format_func=lambda r: f"#{r['id']} · {r['params'].get('label') or r['params'].get('formula') or r['params'].get('question', '')[:70]} · {r['status']}")
+def _history_label(r: dict) -> str:
+    what = r.get("question") or r["params"].get("label") or r["params"].get("formula") or ""
+    what = what if len(what) <= 70 else what[:69] + "…"
+    # no status here: it changes while the run goes on, and the badge below shows the current one
+    return " · ".join(x for x in (f"#{r['id']}", what, r.get("dataset_filename")) if x)
+
+
+html('<div class="ds-section-title" style="margin-top:14px;">History</div>')
+# Chosen by id: a row's status changes while it runs, and the browser keeps a widget's value across reruns, so an
+# investigation just started has to be put into the widget itself or the one read before stays on screen.
+by_id = {r["id"]: r for r in rows}
+wanted = st.session_state.pop("inv_show", None)
+if wanted in by_id:
+    st.session_state["inv_pick"] = wanted
+elif "inv_pick" not in st.session_state and st.session_state.get("investigation_id") in by_id:
+    st.session_state["inv_pick"] = st.session_state["investigation_id"]
+elif st.session_state.get("inv_pick") not in by_id:
+    st.session_state.pop("inv_pick", None)
+pick = st.selectbox("Investigation", list(by_id), key="inv_pick", format_func=lambda i: _history_label(by_id[i]),
+                    label_visibility="collapsed")
 try:
-    inv = get_investigation(pick["id"])
+    inv = get_investigation(pick)
 except ApiError as e:
     st.error(str(e))
     st.stop()
 report = inv["report"]
+inquiry = report.get("engine") == "inquiry"
 label, kind = STATUS.get(inv["status"], (inv["status"], "neutral"))
+headline = (report.get("headline") if inquiry else report.get("summary")) or "Not finished yet."
+if inv["status"] in ("queued", "running"):
+    ended = view.ended_without_a_report(inv)
+    if ended:           # the record still says queued; the run itself is over
+        label, kind, headline = *ended, "No report was produced."
 html(f'<div style="display:flex;gap:10px;align-items:center;margin-top:8px;">{badge(label, kind)}'
-     f'<span class="ds-row-title">{esc(report.get("summary") or "Not finished yet.")}</span></div>')
+     f'<span class="ds-row-title">{esc(headline)}</span></div>')
+if inv.get("question"):
+    st.caption(f"Question: {inv['question']}"
+               + (f" · Dataset: {inv['dataset_filename']}" if inv.get("dataset_filename") else "")
+               + (f" (version {inv['dataset_version_id']})" if inv.get("dataset_version_id") else "")
+               + (f" · Follow-up of #{inv['parent_id']}" if inv.get("parent_id") else ""))
 HYP_STATUS = {"supported": ("Supported", "verified"), "weakened": ("Weakened", "neutral"), "inconclusive": ("Inconclusive", "warn"),
               "not_testable": ("Not testable", "warn"), "failed": ("Failed to execute", "error"), "proposed": ("Not tested", "running")}
-
-
-def _bullets(title: str, lines: list, empty: str | None = None) -> None:
-    if not lines and empty is None:
-        return
-    html(f'<div class="ds-section-title" style="margin-top:14px;">{esc(title)}</div>')
-    for line in lines or [empty]:
-        html(f'<div class="ds-row-meta" style="padding:4px 0;">• {esc(line)}</div>')
 
 
 def _hypothesis_rows(hypotheses: list) -> None:
     for h in hypotheses:
         hl, hk = HYP_STATUS.get(h["status"], (h["status"], "neutral"))
+        grades = (h.get("effect") or {}).get("grades") or {}
+        hl, hk = _graded(h["status"], hl, hk, grades)
         tests = [e for e in h.get("evidence") or [] if e.get("role", "test") == "test"]
         inside = [e for e in h.get("evidence") or [] if e.get("role") == "refinement"]
         lines = "".join(f'<br><b>{esc(e.get("analysis_id") or "not run")}</b> · {esc(str(e.get("assessment", "")).replace("_", " "))}: '
@@ -150,10 +162,53 @@ def _hypothesis_rows(hypotheses: list) -> None:
         lines += "".join(f'<br><b>{esc(e.get("analysis_id") or "")}</b> · inside this finding: {esc("; ".join(e.get("reasons") or []))}'
                          for e in inside)
         prediction = h.get("measurable_prediction") or (h.get("prediction") or {}).get("expect") or ""
+        # a sentence that says more than was tested is not shown as the finding: what was tested is, with the wording beside it
+        reworded = bool(h.get("wording_note") and h.get("tested_as"))
+        claim = f"Tested: {h['tested_as']}" if reworded else h["statement"]
+        if reworded:
+            prediction += f' · Proposed wording: “{h["statement"]}”. {h["wording_note"]}'
+        if grades.get("summary"):
+            lines += f'<br><b>Evidence:</b> {esc(grades["summary"])}'
         html(f'<div style="padding:8px 0;border-top:1px solid var(--border);"><div style="display:flex;gap:10px;align-items:center;">'
-             f'{badge(hl, hk)}<span class="ds-row-title">{esc(h["id"])} · {esc(h["statement"])}</span></div>'
+             f'{badge(hl, hk)}<span class="ds-row-title">{esc(h["id"])} · {esc(claim)}</span></div>'
              f'<div class="ds-row-meta" style="margin-top:3px;"><b>Prediction:</b> {esc(prediction)}'
              f'{lines or "<br>No analysis has run for this hypothesis yet."}</div></div>')
+
+
+def _graded(status: str, label: str, kind: str, grades: dict) -> tuple[str, str]:
+    """"Supported" says how strong the evidence is, and is green only when it is strong."""
+    if status != "supported" or not grades:
+        return label, kind
+    return f"{label} · {grades.get('label', '')}", kind if grades.get("reliability") == "high" else "warn"
+
+
+_bullets = view.bullets
+
+
+def _metric_records(report: dict) -> None:
+    """How a calculated metric was put together, and its totals added up again from the records."""
+    notes = (report.get("metric") or {}).get("notes") or []
+    records = report.get("record_reconciliation") or {}
+    if notes:
+        _bullets("How the metric is calculated", notes)
+    if records:
+        parts = []
+        for key, name in (("a", "earlier"), ("b", "later")):
+            p = (records.get("periods") or {}).get(key) or {}
+            left_out = p.get("rows_without_a_value") or 0
+            parts.append(f"{name} period {p.get('added_record_by_record', 0):,.2f} from {p.get('rows', 0) - left_out:,} rows"
+                         + (f" ({left_out:,} without a value left out)" if left_out else ""))
+        if records.get("agrees"):
+            st.caption(f"Checked against the records: {records.get('expression')} added up one row at a time gives "
+                       + " and ".join(parts) + ", which matches the totals shown.")
+        else:
+            st.error("The totals shown do not match the records added up one row at a time: " + "; ".join(parts) + ".")
+    unlisted = [f"{d['dimension']}: {d['other_segments']['count']:,} more segments, together "
+                f"{d['other_segments']['contribution']:,.2f} of the change"
+                for d in report.get("dimensions") or [] if d.get("other_segments")]
+    if unlisted:
+        st.caption("Not listed individually but counted: " + "; ".join(unlisted) + ".")
+
 
 
 def _num(value, digits: int = 3) -> str:
@@ -266,6 +321,12 @@ def _statistics_section(report: dict, evidence: dict | None = None) -> None:
                    f"(controls {m['controls']}).")
     _bullets("Practical significance", report.get("practical_significance") or [],
              "No estimated difference could be expressed relative to the earlier level.")
+    _technical(stats)
+    _bullets("How to read these statistics", report.get("how_to_read_statistics") or [])
+
+
+def _technical(stats: list) -> None:
+    """The full output of every statistical method that was run."""
     with st.expander(f"Technical details of the statistical methods ({len(stats)})"):
         st.dataframe(pd.DataFrame([{
             "Analysis": s["analysis_id"], "For": ", ".join(s.get("hypothesis_ids") or []) or ("headline" if s.get("requested_by") == "baseline" else ""),
@@ -316,7 +377,6 @@ def _statistics_section(report: dict, evidence: dict | None = None) -> None:
                 st.dataframe(pd.DataFrame([{"Groups": " vs ".join(c["groups"]), "Difference": _num(c.get("estimate")),
                                             "p": _p(c.get("p_value")), "Holm-adjusted p": _p(c.get("p_adjusted"))}
                                            for c in s["comparisons"]]), use_container_width=True, hide_index=True)
-    _bullets("How to read these statistics", report.get("how_to_read_statistics") or [])
 
 
 def _analysis_table(analyses: list) -> None:
@@ -352,7 +412,7 @@ def _stat_text(stat: dict | None) -> str:
 
 _T = DASHBOARD_TOKENS
 _EVIDENCE_CSS = f"""<style>
-.rc-panel {{ background: {_T['--bg-page']}; border-radius: 20px; padding: 14px; margin: 10px 0 6px 0; }}
+.rc-panel {{ background: {_T['--bg-page']}; border-radius: 20px; padding: 14px; margin: 10px 0 6px 0; overflow-x: auto; max-width: 100%; }}
 .rc-panel table {{ width: 100%; border-collapse: separate; border-spacing: 0; background: {_T['--bg-card']};
   border-radius: 14px; overflow: hidden; font-size: 0.84rem; color: {_T['--text-primary']}; }}
 .rc-panel th {{ text-align: left; font-weight: 600; font-size: 0.74rem; letter-spacing: .03em; text-transform: uppercase;
@@ -362,11 +422,12 @@ _EVIDENCE_CSS = f"""<style>
 .rc-panel tr.rc-hyp td {{ background: {_T['--bg-card-hover']}; color: {_T['--text-secondary']}; }}
 .rc-bar {{ height: 6px; border-radius: 3px; background: {_T['--accent-bg']}; margin-top: 5px; min-width: 70px; }}
 .rc-bar span {{ display: block; height: 6px; border-radius: 3px; background: {_T['--accent']}; }}
-.rc-tag {{ display: inline-block; font-size: 0.72rem; font-weight: 600; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }}
+.rc-tag {{ display: inline-block; font-size: 0.72rem; font-weight: 600; border-radius: 999px; padding: 2px 9px; white-space: normal; }}
 .rc-strong {{ background: {_T['--accent']}; color: #fff; }}
 .rc-moderate {{ background: {_T['--accent-bg']}; color: {_T['--accent-ink']}; border: 1px solid {_T['--accent-border']}; }}
 .rc-weak, .rc-none, .rc-offset, .rc-exact {{ background: {_T['--bg-inset']}; color: {_T['--text-secondary']}; border: 1px solid {_T['--border']}; }}
 .rc-muted {{ color: {_T['--text-muted']}; font-size: 0.78rem; }}
+.rc-num {{ display: inline-block; white-space: nowrap; }}
 </style>"""
 _SUPPORT = {"strong": "Strong evidence of location", "moderate": "Moderate evidence of location", "weak": "Weak evidence",
             "offset": "Offsets the change", "exact": "Exact arithmetic"}
@@ -389,12 +450,14 @@ def _evidence_section(report: dict) -> None:
             continue
         share = r.get("share_of_change")
         width = 0 if share is None or share < 0 else min(share, 1.0) * 100
-        measured = "—" if r.get("value_a") is None else f"{_n(r['value_a'])} → {_n(r.get('value_b'))}"
+        # each figure stays whole: a narrow column breaks between the two, never inside a number
+        measured = "—" if r.get("value_a") is None else (f'<span class="rc-num">{esc(_n(r["value_a"]))} →</span> '
+                                                         f'<span class="rc-num">{esc(_n(r.get("value_b")))}</span>')
         rows_text = "" if r.get("rows_a") is None else f'<div class="rc-muted">{r["rows_a"]:,} → {r["rows_b"]:,} rows</div>'
         support = r.get("support") or "weak"
         body.append(
             f'<tr><td><b>{esc(r["candidate"])}</b><div class="rc-muted">Measured: {esc(r.get("claim") or "")}</div></td>'
-            f'<td>{esc(measured)}{rows_text}</td>'
+            f'<td>{measured}{rows_text}</td>'
             f'<td>{esc(_n(r.get("contribution"), True))}'
             + ("" if share is None else f'<div class="rc-muted">{share * 100:.0f}% of the change</div>' if share >= 0
                else f'<div class="rc-muted">against the change ({share * 100:.0f}%)</div>')
@@ -414,26 +477,39 @@ def _evidence_section(report: dict) -> None:
 
 
 if inv.get("engine") == "hypothesis" and inv["status"] in ("queued", "running"):
-    st.info("This investigation is still running. Open it on the Analyses page to watch progress, or reload this page.")
+    view.progress(inv)
     _evidence_line(inv.get("evidence") or {})
     if inv.get("hypotheses"):
         html(f'<div class="ds-section-title" style="margin-top:14px;">Hypotheses so far · {len(inv.get("analyses") or [])} analyses executed</div>')
         _hypothesis_rows(inv["hypotheses"])
     st.stop()
 if inv["status"] in ("queued", "running"):
-    st.info("This investigation is still running. Open it on the Analyses page to watch progress.")
+    view.progress(inv)
     st.stop()
-if not report or report.get("error"):
-    st.error(report.get("error") or "No report was produced.")
+if not report or report.get("error") or inv["status"] == "failed":
+    view.failed(inv)
     st.stop()
 
 # The AI route was asked for but could not finish: said once, before the deterministic result.
 fallback_explained = _fallback_section(inv)
+_ai = inv.get("ai") or {}
+if _ai.get("used_model"):
+    _names = ", ".join(f"{p['provider']} ({p['model']}): {p['calls'] - p['failed_calls']} answered"
+                       + (f", {p['failed_calls']} unusable" if p["failed_calls"] else "")
+                       + (", as the backup" if p.get("as_fallback") else "") for p in _ai["providers"])
+    st.caption(f"AI model used for this investigation: {_names}. Every figure is computed from your data, not by the model.")
 
 
-if inv.get("question_id") and st.button("Open the dashboard and evidence for this investigation  →", key="inv_dash"):
+c_dash, c_follow = st.columns(2)
+if inv.get("question_id") and c_dash.button("Open the dashboard and evidence for this investigation  →", key="inv_dash"):
     st.session_state["active_question_id"] = inv["question_id"]
     st.switch_page("pages/4_Dashboards.py")
+if inv.get("can_follow"):
+    c_follow.button("Ask a follow-up question  ↳", key="inv_follow", on_click=view.follow, args=(inv,))
+
+if inquiry:
+    view.report_view(inv, _technical)
+    st.stop()
 
 if report.get("engine") == "hypothesis":
     u, totals, periods = report.get("understanding") or {}, report.get("totals") or {}, report.get("periods") or {}
@@ -441,16 +517,22 @@ if report.get("engine") == "hypothesis":
     (st.success if determination.get("code") == "explanations_supported" else st.warning)(determination.get("text") or "")
     if totals.get("a") is not None and totals.get("b") is not None:
         k1, k2, k3 = st.columns(3)
-        k1.metric(f"Earlier ({str(periods['a'][0])[:10]} → {str(periods['a'][1])[:10]})", f"{totals['a']:,.2f}")
-        k2.metric(f"Later ({str(periods['b'][0])[:10]} → {str(periods['b'][1])[:10]})", f"{totals['b']:,.2f}")
+        k1.metric(f"Earlier ({view.days(periods['a'])})", f"{totals['a']:,.2f}")
+        k2.metric(f"Later ({view.days(periods['b'])})", f"{totals['b']:,.2f}")
         k3.metric("Change", f"{totals.get('change') or 0:,.2f}",
                   f"{totals['change_pct']:+.1f}%" if totals.get("change_pct") is not None else None)
+    if totals.get("length_adjusted"):
+        lfl = totals.get("like_for_like_pct")
+        st.caption(f"The periods are {totals['days_a']:g} and {totals['days_b']:g} days long. Per calendar day: {totals['per_day_a']:,.2f} then "
+                   f"{totals['per_day_b']:,.2f}" + (f" ({lfl:+.1f}% like for like)." if lfl is not None else ".")
+                   + " Verdicts below are judged per day.")
     if u:
         metric = u.get("metric") or {}
         st.caption(f"Question read as: {metric.get('label', '')} = {metric.get('formula', '')} ({metric.get('source', '')}); "
                    f"population: {u.get('population', 'all rows')}; periods: {u.get('periods_source', '')}.")
         _bullets("Assumptions made", u.get("assumptions") or [])
         _bullets("Information the question did not give", u.get("missing_information") or [])
+    _metric_records(report)
     for chart in report.get("charts") or []:
         plot(figure_from_json(chart["plotly_json"]), height=320)
 
@@ -488,17 +570,20 @@ if report.get("engine") == "hypothesis":
                f"{b.get('seconds', 0)}s. Stopped: {str(report.get('stop_reason', '')).replace('_', ' ')}. "
                f"Summary written by {'the model, with every number checked against executed results' if summary.get('source') == 'model' else 'a fixed template (' + str(summary.get('rejected_reason') or 'no model text used') + ')'}. "
                f"Dataset fingerprint {(repro.get('dataset_fingerprint') or '')[:12]}…"
+               + (f" Model: {', '.join(repro['models'])}." if repro.get("models") else "")
                + (" Resumed after an interruption." if report.get("resumed") else ""))
     st.stop()
 
 totals, periods = report.get("totals") or {}, report.get("periods") or {}
 if totals.get("a") is not None:
     k1, k2, k3 = st.columns(3)
-    k1.metric(f"Earlier ({str(periods['a'][0])[:10]} → {str(periods['a'][1])[:10]})", f"{totals['a']:,.2f}")
-    k2.metric(f"Later ({str(periods['b'][0])[:10]} → {str(periods['b'][1])[:10]})", f"{totals['b']:,.2f}")
+    k1.metric(f"Earlier ({view.days(periods['a'])})", f"{totals['a']:,.2f}")
+    k2.metric(f"Later ({view.days(periods['b'])})", f"{totals['b']:,.2f}")
     k3.metric("Change", f"{totals.get('change', 0):,.2f}",
               f"{totals['change_pct']:+.1f}%" if totals.get("change_pct") is not None else None)
-    st.caption(f"Periods: {periods.get('source', '')}. Method: {report.get('decomposition_method', '').replace('_', ' ')}.")
+    only = " and ".join(f"{f['column']} {f['op']} {f['value']}" for f in (report.get("metric") or {}).get("filters") or [])
+    st.caption(f"Periods: {periods.get('source', '')}. Method: {report.get('decomposition_method', '').replace('_', ' ')}."
+               + (f" Only rows where {only}." if only else ""))
     if totals.get("length_adjusted"):
         lfl_pct = totals.get("like_for_like_pct")
         st.caption(f"The later period is {totals['days_b']:g} days against {totals['days_a']:g}. That difference in length alone "
@@ -509,6 +594,7 @@ if totals.get("a") is not None:
         st.caption("Is the change larger than the metric's ordinary variation? " + _stat_text(overall)
                    + ("" if overall.get("status") != "ok" else
                       " — yes." if overall.get("significant") else " — no, it is within ordinary variation."))
+_metric_records(report)
 for issue in (report.get("comparability") or {}).get("issues") or []:
     st.warning(f"The two periods are not fully comparable: {issue}.")
 if report.get("status") == "inconclusive" and not report.get("ranked_contributors"):
@@ -539,12 +625,15 @@ if pv:
 
 if report.get("hypotheses"):
     html('<div class="ds-section-title" style="margin-top:14px;">Hypotheses tested</div>')
-    H = {"supported": ("Supported", "verified"), "weak": ("Weak", "warn"), "not_supported": ("Not supported", "neutral")}
+    H = {"supported": ("Supported", "verified"), "weak": ("Weak", "warn"), "not_supported": ("Not supported", "neutral"),
+         "inconclusive": ("Inconclusive", "warn")}
     for h in report["hypotheses"]:
-        hl, hk = H.get(h["status"], (h["status"], "neutral"))
+        grades = h.get("grades") or {}
+        hl, hk = _graded(h["status"], *H.get(h["status"], (h["status"], "neutral")), grades)
         html(f'<div style="padding:8px 0;border-top:1px solid var(--border);"><div style="display:flex;gap:10px;align-items:center;">'
              f'{badge(hl, hk)}<span class="ds-row-title">{esc(h["hypothesis"])}</span></div>'
-             f'<div class="ds-row-meta" style="margin-top:3px;"><b>Test:</b> {esc(h["test"])}<br><b>Result:</b> {esc(h["result"])}</div></div>')
+             f'<div class="ds-row-meta" style="margin-top:3px;"><b>Test:</b> {esc(h["test"])}<br><b>Result:</b> {esc(h["result"])}'
+             + (f'<br><b>Evidence:</b> {esc(grades["summary"])}' if grades.get("summary") else "") + '</div></div>')
 
 c1, c2 = st.columns(2)
 with c1:

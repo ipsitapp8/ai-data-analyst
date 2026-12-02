@@ -37,7 +37,7 @@ STATS = [  # (regex, aggregation) -- order matters: the longest phrases first
 UNIT_WORDS = {"hours", "hour", "hrs", "units", "unit", "sales", "orders", "calls", "visits", "items", "tickets", "deals",
               "shifts", "days", "km", "miles", "kg", "tonnes", "dollars", "rupees", "euros", "points", "%", "percent",
               "patients", "students", "bookings", "loans", "claims", "rides", "deliveries", "cases", "minutes"}
-_STOP = set("""a an the of for in on at to by with and or is are was were be been what which who whom how many much me my
+_STOP = (set("""a an the of for in on at to by with and or is are was were be been what which who whom how many much me my
 our we you your i show give tell list find get see let please also then first next now this that these those it its he
 she his her they their them can could would will should do does did from per each every all overall total sum average
 mean median variance standard deviation std min max maximum minimum top bottom rank ranking highest lowest most least best
@@ -48,7 +48,7 @@ compare comparison versus vs into out about only just like want need know foreca
 prediction predictions project projection projected estimate estimates expect expected likely chart graph plot plots
 visualise visualize visualisation visualization draw give share result results track get there would will next ahead
 period periods quarter quarters days weeks months years please across everyone everybody across then after
-start begin short""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}
+start begin short""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}) - {"sales"}
 _PRON = re.compile(r"\b(he|she|him|her|his|hers|they|them|their|it|its|this person|that person)\b", re.I)
 _SUMMARY = re.compile(r"\b(summary|summari[sz]e|overview|describe (?:the |this |my )?(?:data(?:set)?|file|table)|"
                       r"description of (?:the |this |my )?(?:data(?:set)?|file|table)|what(?:'s| is) in (?:the |this )?"
@@ -248,19 +248,71 @@ def _stem(w: str) -> str:
     return w
 
 
+def _stat_operator_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in re.finditer(
+        r"\b(?:standard deviations?|std|stdev|variances?|averages?|mean|avg|median|totals?|sum|maximum|max|minimum|min)\b",
+        text, re.I)]
+
+
+def _operator_column_mention(column: str, text: str) -> bool:
+    """True when a column name appears only as the statistic operator in this clause."""
+    alias = str(column).casefold().replace("_", " ").strip()
+    if not alias:
+        return False
+    spans = _stat_operator_spans(text)
+    pattern = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", re.I)
+    matches = list(pattern.finditer(text))
+    return bool(matches) and all(any(m.start() >= a and m.end() <= b for a, b in spans) for m in matches)
+
+
 def measures_in(text: str, df: pd.DataFrame, prof: dict) -> list:
-    """Measure columns the clause names (by column name or its words); most specific first."""
+    """Resolve only measures the clause actually names.
+
+    Exact column mentions take precedence over token similarity. Statistical words such as
+    "variance" are operators, not a column mention in "variance of Revenue". Generic schema
+    prefixes (for example Category 1..24 or Normalized 0..51) must not fan one word out to
+    dozens of unrelated columns.
+    """
     low = text.lower()
-    words = {_stem(w) for w in re.findall(r"[a-z]+", low)}
+    # Mask the operation when it is used as the requested statistic, so a column literally
+    # named "Variance" is not accidentally selected by "variance of Revenue".
+    operator_spans = _stat_operator_spans(low)
+    exact_hits = []
+    for c in prof["measures"]:
+        aliases = {str(c).casefold(), str(c).casefold().replace("_", " ")}
+        mentioned = False
+        for alias in aliases:
+            if not alias.strip():
+                continue
+            pattern = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", re.I)
+            for match in pattern.finditer(low):
+                is_operator = any(match.start() >= a and match.end() <= b for a, b in operator_spans)
+                # Allow an operator-word column only when the user explicitly calls it a column.
+                explicit_column = re.search(r"\bcolumn\s+$", low[max(0, match.start() - 24):match.start()]) is not None
+                if not is_operator or explicit_column:
+                    mentioned = True
+                    break
+            if mentioned:
+                break
+        if mentioned:
+            exact_hits.append(c)
+    if exact_hits:
+        return exact_hits
+
+    # Fuzzy matching is deliberately stricter: a single shared word is not enough to
+    # identify a measure, especially in wide tables with repeated prefixes.
+    generic = {"of", "the", "num", "number", "normalized", "normalised", "category", "value", "values",
+               "measure", "measures", "metric", "metrics", "column", "field"}
+    words = {_stem(w) for w in re.findall(r"[a-z]+", low)} - generic
     hits = []
     for c in prof["measures"]:
-        toks = {_stem(t) for t in _tokens(c)} - {"of", "the", "num", "number"}
+        toks = {_stem(t) for t in _tokens(c)} - generic
         if not toks:
             continue
-        exact = str(c).lower() in low or str(c).lower().replace("_", " ") in low
         overlap = len(toks & words) / len(toks)
-        if exact or overlap >= 0.99 or (len(toks) >= 2 and overlap >= 0.5 and (toks & words) - {"hour", "total", "amount"}):
-            hits.append((0 if exact else 1, -overlap, prof["measures"].index(c), c))
+        shared = toks & words
+        if overlap >= 0.99 or (len(toks) >= 2 and overlap >= 0.5 and len(shared) >= 2):
+            hits.append((-overlap, -len(shared), prof["measures"].index(c), c))
     return [c for *_, c in sorted(hits)]
 
 
@@ -464,7 +516,7 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
         ent_text = " ".join(str(v).lower() for v in (ents or {}).values() for v in (v if isinstance(v, list) else [v]))
         named_other = [c for c in df.columns if c not in prof["measures"] and c not in prof["dates"] and c not in (ents or {})
                        and (str(c).lower() in low or str(c).lower().replace("_", " ") in low)
-                       and str(c).lower() not in ent_text]
+                       and str(c).lower() not in ent_text and not _operator_column_mention(str(c), low)]
         meas = own_meas or ([] if (stray or named_other) else list(shared))
         if not meas and t_unit:
             um = _unit_measure(t_unit, seg, df, prof)
@@ -489,15 +541,25 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             if agg in ("avg", "sum") and (_PACE.search(seg) or (t_val is not None and not statement and _TARGET_Q.search(seg))):
                 continue                     # "need to average 75 a week": the pace, not a statistic
             seen_aggs.append(agg)
-            ms = meas or ([] if (stray or named_other) else [c for c in prof["measures"] if not _code_named(c)])
+            if meas:
+                ms = list(meas)
+            elif stray or named_other:
+                ms = []
+            else:
+                available = [c for c in prof["measures"] if not _code_named(c)]
+                # A single-measure table is unambiguous. With several measures, do not silently
+                # calculate every column when the user has not named one.
+                all_requested = bool(re.search(r"\b(?:all|every)\s+(?:numeric\s+)?(?:columns?|measures?)\b", low))
+                ms = available if all_requested else (available if len(available) == 1 else [])
             if group and not is_rank:
                 made.append(add("breakdown", seg, order, stat=agg, measures=ms[:1], entities=ents,
                                 entity_from_context=from_ctx, group_by=group, output="table"))
             elif not is_rank:
+                detail = (f"`{named_other[0]}` is not a quantity, so its {agg} is not computed" if named_other else
+                          f"this data has no column for “{' '.join(stray)}”" if stray else
+                          f"Which numeric column should I use for the {agg}? Name a column, or ask for all numeric columns." if not ms else None)
                 made.append(add("stat", seg, order, stat=agg, measures=ms, entities=ents, entity_from_context=from_ctx,
-                                output="text", detail=(None if ms else f"`{named_other[0]}` is not a quantity, so its {agg} "
-                                                       "is not computed" if named_other else
-                                                       f"this data has no column for “{' '.join(stray)}”")))
+                                output="text", detail=detail))
         if is_rank and (group or _people_col(df, prof)) and not _TARGET_Q.search(seg):
             rm = _RANK.search(seg)
             n = _num(rm.group(1) or rm.group(2) or "") if (rm.group(1) or rm.group(2)) else None
@@ -580,6 +642,22 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
                 subject.output = "chart"
                 add("chart", seg, order, chart_for=subject.id, depends_on=[subject.id], output="chart",
                     entities=dict(subject.entities), measures=list(subject.measures))
+    # Resolve an earlier dataset-wide statistic from a measure explicitly established
+    # later in the same request (for example, "average of the dataset. The target
+    # is 300 working hours ..."). Keep the statistic dataset-wide: only its measure
+    # is borrowed. Do this only when all target/forecast/pace anchors agree, so an
+    # ambiguous or multi-measure request is never silently guessed.
+    anchored = []
+    for d in out:
+        if d.kind in ("target_check", "forecast", "pace") and len(d.measures) == 1:
+            anchored.append(d.measures[0])
+    anchored = list(dict.fromkeys(anchored))
+    if len(anchored) == 1:
+        anchor = anchored[0]
+        for d in out:
+            if d.kind == "stat" and not d.measures and not d.entities and d.detail and "Which numeric column" in d.detail:
+                d.measures = [anchor]
+                d.detail = None
     return finalize(out)
 
 

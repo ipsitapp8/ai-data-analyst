@@ -638,6 +638,65 @@ def verify_elasticity(result: dict, design: dict, fit: dict, obs, df) -> dict:
 
 # ------------------------------------------------------------ baseline from data --
 
+def _file_rows(csv_path: str, columns: list[str], filters: list | None) -> list[dict]:
+    """The rows of the file that pass the filters, read with the csv module (nothing is shared with the engine)."""
+    import csv
+
+    from app import metric_engine as me
+    filters = me.normalize_filters(filters)
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        missing = [c for c in [*columns, *(x["column"] for x in filters)] if c not in (reader.fieldnames or [])]
+        if missing:
+            raise me.FormulaError(f"Column '{missing[0]}' does not exist in this dataset")
+        return [r for r in reader if all(me._ref_match(r, flt) for flt in filters)]  # noqa: SLF001
+
+
+def _file_total(rows: list[dict], computation: dict) -> float | None:
+    from app import metric_engine as me
+    number = lambda r, c: me._ref_number(r.get(c) or "")  # noqa: E731, SLF001
+    kind = computation["kind"]
+    if kind == "sum":
+        return math.fsum(v for r in rows if (v := number(r, computation["columns"][0])) is not None)
+    if kind in ("formula_total", "formula_average"):          # a calculation per record, evaluated cell by cell
+        tree = me.parse_formula(computation["formula"]).row_expressions[0].tree
+        if kind == "formula_total":
+            return math.fsum(v for r in rows if (v := me._ref_row(tree, r)) is not None)  # noqa: SLF001
+        value, weight = computation["value"], computation["weight"]
+        kept = [r for r in rows if number(r, value) is not None and number(r, weight) is not None]
+        units = math.fsum(number(r, weight) for r in kept)
+        total = math.fsum(v for r in kept if (v := me._ref_row(tree, r)) is not None)  # noqa: SLF001
+        return total / units if units > 0 else None
+    value, weight = ((computation["value"], computation["weight"]) if kind == "weighted_average"
+                     else (computation["columns"][1], computation["columns"][0]))
+    pairs = [(a, b) for r in rows if (a := number(r, value)) is not None and (b := number(r, weight)) is not None]
+    total = math.fsum(a * b for a, b in pairs)
+    if kind == "sum_product":
+        return total
+    units = math.fsum(b for _, b in pairs)
+    return total / units if units > 0 else None
+
+
+def _computation_columns(c: dict) -> list[str]:
+    return c.get("columns") or [c["value"], c["weight"]]
+
+
+def with_baselines(verification: dict, baselines: list[tuple[str, dict]]) -> dict:
+    """A result built on baselines from data is only as sound as they are: carry their caveats, and fail the result if one
+    does not reconcile with the rows it came from."""
+    checks, caveats = list(verification.get("checks") or []), list(verification.get("caveats") or [])
+    for label, base in baselines:
+        prefix = f"{label}: " if label else ""
+        for r in base.get("reconciliation") or []:
+            if r.get("kind") == "dataset" and not r["agrees"]:
+                checks.append(_check(f"{r['output']}_reconciles_with_records", False,
+                                     f"{prefix}{r['label'].lower()} from the inputs is {r['model_value']:,.2f} against {r['observed']:,.2f}: "
+                                     f"{r['basis']}"))
+        caveats += [prefix + c for c in base.get("caveats") or []]
+    bad = any(c["required"] and c["status"] in ("fail", "not_run") for c in checks)
+    return {**verification, "checks": checks, "caveats": caveats, "status": "unverified" if bad else verification.get("status")}
+
+
 def verify_baseline(csv_path: str, result: dict, request_filters: list | None) -> dict:
     """Every dataset-derived baseline input recomputed with the metric engine's separate csv + plain-Python path.
     An input that path cannot express is reported as not run, never as a pass."""
@@ -649,6 +708,18 @@ def verify_baseline(csv_path: str, result: dict, request_filters: list | None) -
         if src.get("source") not in ("dataset", "formula", "semantic_metric") or not formula:
             continue
         filters = [*(src.get("filters") or []), *(request_filters or [])]
+        if src.get("computation"):
+            try:
+                rows = _file_rows(csv_path, _computation_columns(src["computation"]), filters)
+            except (me.FormulaError, me.ReferenceNotApplicable, OSError) as e:
+                checks.append(_check(f"input_{name}", False, f"the independent recomputation failed ({type(e).__name__})"))
+                continue
+            rows_ref = len(rows) if rows_ref is None else rows_ref
+            want, got = _file_total(rows, src["computation"]), result["inputs"][name]
+            ok = me.values_agree(want, got, 1e-9, 1e-9)
+            checks.append(_check(f"input_{name}", ok, f"{formula} = {got:,.6g}, recomputed independently from the file"
+                                 if ok else f"engine {got} vs independent {want}"))
+            continue
         try:
             ref = me.reference_evaluate(csv_path, formula, filters)
         except me.ReferenceNotApplicable as e:
@@ -665,11 +736,28 @@ def verify_baseline(csv_path: str, result: dict, request_filters: list | None) -
     if rows_ref is not None and not any(s.get("filters") for s in result["sources"].values()):
         checks.append(_check("rows_in_period", rows_ref == result["rows_used"], f"{rows_ref:,} rows counted independently"
                              if rows_ref == result["rows_used"] else f"engine {result['rows_used']} vs independent {rows_ref}"))
+    for r in result.get("reconciliation") or []:
+        if r.get("kind") != "dataset":
+            continue
+        name = f"{r['output']}_reconciles_with_records"
+        try:
+            recorded = _file_total(_file_rows(csv_path, _computation_columns(r["computation"]), request_filters), r["computation"])
+        except (me.FormulaError, me.ReferenceNotApplicable, OSError) as e:
+            checks.append(_check(name, False, f"the recorded total could not be recomputed ({type(e).__name__})"))
+            continue
+        factors = [result["inputs"].get(f) for f in r["factors"]]
+        modelled = None if any(v is None for v in factors) else math.prod(factors)
+        ok = (r["agrees"] and recorded is not None and modelled is not None and math.isclose(recorded, r["observed"], rel_tol=1e-9, abs_tol=1e-6)
+              and math.isclose(modelled, recorded, rel_tol=1e-9, abs_tol=1e-6))
+        shown = "nothing" if recorded is None else f"{recorded:,.2f}"
+        checks.append(_check(name, ok, f"{r['label'].lower()} from the inputs ({'nothing' if modelled is None else f'{modelled:,.2f}'}) "
+                             f"{'equals' if ok else 'is not confirmed by'} {shown}: {r['basis']}"))
     if not checks:
         checks.append(_check("inputs_derived_from_data", None, "no input was derived from the dataset, so there is nothing to recompute",
                              required=False))
-    return _verdict(checks, ["Checks the arithmetic of the baseline over the chosen period; it does not judge whether that "
-                             "period is representative."])
+    verdict = _verdict(checks, ["Checks the baseline against the rows of the chosen period; it does not judge whether that "
+                                "period is representative."])
+    return {**verdict, "caveats": list(result.get("caveats") or [])}
 
 
 def verify_period_comparison(result: dict, spec: dict | None = None) -> dict:
@@ -748,8 +836,15 @@ def verify_segments(result: dict, spec: dict | None = None, reference: dict | No
         bad = []
         formulas = {n: s_.get("formula") for n, s_ in segs[0]["sources"].items() if s_.get("source") in ("dataset", "formula", "semantic_metric")}
         for name, formula in formulas.items():
+            computation = segs[0]["sources"][name].get("computation")
             try:
-                groups = me.reference_evaluate(reference["csv_path"], formula, reference["filters"], [col])["groups"]
+                if computation:
+                    raw: dict = {}
+                    for r in _file_rows(reference["csv_path"], [col, *_computation_columns(computation)], reference["filters"]):
+                        raw.setdefault((r.get(col) or "").strip(), []).append(r)
+                    groups = [{"key": {col: k}, "value": _file_total(v, computation)} for k, v in raw.items()]
+                else:
+                    groups = me.reference_evaluate(reference["csv_path"], formula, reference["filters"], [col])["groups"]
             except (me.ReferenceNotApplicable, me.FormulaError):
                 continue
             by = {}

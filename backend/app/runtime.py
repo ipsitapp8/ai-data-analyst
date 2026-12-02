@@ -17,8 +17,11 @@ sees no context, and every function here then does nothing.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import dataclasses
 import datetime as dt
 import logging
+import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -68,11 +71,13 @@ class ProviderUnavailable(RunAborted, RuntimeError):
         "authentication": "the provider did not accept the configured API key",
         "model_not_found": "the configured model was not found",
         "rate_limited": "the usage limit was reached",
+        "quota_spent": "the daily quota is already used up, so it was not asked again",
         "overloaded": "the provider's service was temporarily unavailable",
         "server_error": "the provider's service returned an error",
         "network": "the provider could not be reached over the network",
         "bad_request": "the provider rejected the request",
         "malformed_output": "the model did not return a usable answer",
+        "timed_out": "no answer arrived within the time allowed",
     }
 
     def __init__(self, message: str = "", failures: list[dict] | None = None):
@@ -89,13 +94,24 @@ class ProviderUnavailable(RunAborted, RuntimeError):
     def describe(cls, failures: list[dict]) -> str:
         parts = []
         for f in failures:
-            who = str(f.get("provider") or "provider").capitalize()
+            name = str(f.get("provider") or "provider")
+            if name == "llama" and config.BACKUP_PROVIDER != "llama":      # the backup slot is served by another vendor: name it
+                name = config.BACKUP_PROVIDER
+            who = name.capitalize()
             if f.get("model") and f.get("kind") not in ("not_configured", "disabled"):
                 who += f" ({f['model']})"
             why = cls.WHY.get(f.get("kind"), "the request failed")
             status = f" (HTTP {f['status']})" if isinstance(f.get("status"), int) else ""
             parts.append(f"{who}: {why}{status}.")
         return " ".join(parts)
+
+
+class ModelTimeout(ProviderUnavailable):
+    """A model reply did not arrive in the time allowed. Handled like any other unreachable provider."""
+
+    def __init__(self, seconds: float):
+        super().__init__(failures=[{"provider": "AI model", "kind": "timed_out", "status": None, "model": ""}])
+        self.seconds = seconds
 
 
 @dataclass
@@ -205,6 +221,60 @@ def is_cancel_requested() -> bool:
     if ctx.should_cancel is not None and ctx.should_cancel():
         return True
     return ctx.deadline_at is not None and dt.datetime.utcnow() >= ctx.deadline_at
+
+
+# Time kept back from a model wait so that the work after it can finish inside the run's deadline.
+_AFTER_MODEL_SECONDS = 30.0
+
+
+def model_call(fn: Callable[[], Any], limit: float) -> Any:
+    """`fn()`, waited for at most `limit` seconds and never into the last half minute of the run's deadline.
+
+    The call runs on its own thread so that a provider that never answers cannot hold the run past its deadline.
+    Cancellation is honoured while waiting. A call that is given up on is told to stop: its next checkpoint raises, so
+    it makes no further requests. Raises ModelTimeout when the time runs out."""
+    ctx = _current.get()
+    wait = limit
+    if ctx is not None and ctx.deadline_at is not None:
+        wait = min(wait, (ctx.deadline_at - dt.datetime.utcnow()).total_seconds() - _AFTER_MODEL_SECONDS)
+    if wait <= 0:
+        raise ModelTimeout(0)
+    abandoned = threading.Event()
+    child = None
+    if ctx is not None:
+        parent_cancel = ctx.should_cancel
+        child = dataclasses.replace(ctx, providers=list(ctx.providers), should_cancel=lambda: abandoned.is_set()
+                                    or (parent_cancel is not None and parent_cancel()))
+    box: dict[str, Any] = {}
+    context = contextvars.copy_context()
+
+    def work() -> None:
+        if child is not None:
+            _current.set(child)
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the waiting thread
+            box["error"] = e
+
+    thread = threading.Thread(target=context.run, args=(work,), name="model-call", daemon=True)
+    started = time.monotonic()
+    thread.start()
+    try:
+        while thread.is_alive() and time.monotonic() - started < wait:
+            thread.join(min(0.25, max(0.0, wait - (time.monotonic() - started))))
+            if thread.is_alive():
+                checkpoint()
+        if thread.is_alive():
+            raise ModelTimeout(wait)
+    finally:
+        abandoned.set()
+        if ctx is not None:
+            for name in ("llm_calls", "tokens_in", "tokens_out", "cost_usd", "fallbacks"):
+                setattr(ctx, name, getattr(child, name))
+            ctx.providers[:] = child.providers
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _price(provider: str) -> tuple[float, float]:
