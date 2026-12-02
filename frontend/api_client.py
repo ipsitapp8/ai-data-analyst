@@ -619,14 +619,31 @@ def create_investigation(payload: dict) -> dict:
     return _post("/api/investigations", payload)
 
 
-def create_hypothesis_investigation(dataset_id: int, question: str) -> dict:
-    """Start a hypothesis-driven investigation of a free-text "why" question."""
-    return _post("/api/investigations/hypothesis", {"dataset_id": dataset_id, "question": question})
+def get_investigation_profile(dataset_id: int) -> dict:
+    """Columns, roles, possible analyses and example questions for a dataset."""
+    return _get(f"/api/investigations/datasets/{dataset_id}/profile", timeout=120)
 
 
-def ask_investigation(dataset_id: int, question: str) -> dict:
-    """Start a root-cause investigation of a free-text question; no model is used."""
-    return _post("/api/investigations/ask", {"dataset_id": dataset_id, "question": question})
+def _question_payload(dataset_id: int, question: str, parent_id: int | None) -> dict:
+    payload = {"dataset_id": dataset_id, "question": question}
+    if parent_id:
+        payload["parent_id"] = parent_id
+    return payload
+
+
+def preview_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """How a question would be read, or what has to be clarified. Runs nothing."""
+    return _post("/api/investigations/plan", _question_payload(dataset_id, question, parent_id))
+
+
+def create_hypothesis_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """Start an investigation in which a model proposes explanations and code tests them."""
+    return _post("/api/investigations/hypothesis", _question_payload(dataset_id, question, parent_id))
+
+
+def ask_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """Start an investigation of a free-text question; no model is used."""
+    return _post("/api/investigations/ask", _question_payload(dataset_id, question, parent_id))
 
 
 def list_investigations(limit: int = 50) -> dict:
@@ -696,6 +713,29 @@ def delete_copilot_session(session_id: int) -> None:
 
 def scenario_models() -> dict:
     return _get("/api/scenarios/models")
+
+
+def dataset_what_if(dataset_id: int, column: str, change_pct: float, aggregation: str = "sum",
+                    group_by: str | None = None, dataset_version: int | None = None) -> dict:
+    body = {"dataset_id": dataset_id, "column": column, "change_pct": change_pct, "aggregation": aggregation}
+    if group_by:
+        body["group_by"] = group_by
+    if dataset_version:
+        body["dataset_version"] = dataset_version
+    return _post("/api/scenarios/dataset-change", body, timeout=60)
+
+
+
+def dataset_predict(dataset_id: int, target: str, features: list[str], *, task: str | None = None,
+                    rows: list[dict] | None = None, test_size: float = 0.25, seed: int = 42,
+                    dataset_version: int | None = None) -> dict:
+    body = {"dataset_id": dataset_id, "target": target, "features": features,
+            "test_size": test_size, "seed": seed, "rows": rows or []}
+    if task:
+        body["task"] = task
+    if dataset_version:
+        body["dataset_version"] = dataset_version
+    return _post("/api/scenarios/dataset-predict", body, timeout=180)
 
 
 def scenario_baseline(dataset_id: int, model: str, mapping: dict, *, date_column: str | None = None, period: dict | None = None,

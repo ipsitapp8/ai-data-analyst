@@ -188,6 +188,16 @@ def train(df: pd.DataFrame, target: str, task: str | None = None, features: list
     task = task or infer_task(df[target])
     data = check_target(df, target, task)
     feats, dropped = screen_features(data, target, task, features)
+    # Explicit feature selection is a hard user constraint: never silently widen it.
+    if features is not None:
+        requested = list(dict.fromkeys(features))
+        rejected = {item["column"]: item["reason"] for item in dropped}
+        unavailable = [name for name in requested if name not in feats]
+        if unavailable:
+            reasons = "; ".join(f"{name}: {rejected.get(name, 'not available')}" for name in unavailable)
+            raise Unsuitable("The explicitly selected predictor set cannot be used as requested: " + reasons +
+                             ". I will not add other columns as substitutes.")
+        feats = requested
     if not feats:
         raise Unsuitable("No usable input columns remain after removing identifiers, dates, free text and "
                          "possible leakage: " + "; ".join(f"{d['column']} ({d['reason']})" for d in dropped))
@@ -298,7 +308,7 @@ def train(df: pd.DataFrame, target: str, task: str | None = None, features: list
         limitations.append(f"Small dataset ({len(data)} rows): metrics and importances are uncertain.")
     return {
         "_model": model,
-        "task": task, "target": target, "features": feats, "dropped": dropped,
+        "task": task, "target": target, "features": feats, "feature_selection": "explicit" if features is not None else "automatic", "dropped": dropped,
         "rows_used": int(len(data)), "train_rows": int(len(y_train)), "test_rows": int(len(y_test)),
         "classes": classes, "metrics": metrics, "beats_baseline": bool(beats), "class_balance": balance,
         "split": {"test_size": test_size, "train_share": round(1 - test_size, 2), "seed": seed,

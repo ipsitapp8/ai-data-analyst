@@ -826,6 +826,7 @@ def page_setup(title: str, sidebar: bool = True, public: bool = False) -> None:
         page_title=f"{title} · SILT",
         page_icon="▤",
         layout="wide",
+        # "auto" keeps the menu open on a desktop and closed on a phone, where an open menu covers the page
         initial_sidebar_state="auto" if sidebar else "collapsed",
     )
     if public:

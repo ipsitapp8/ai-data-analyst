@@ -88,9 +88,16 @@ def baseline_caption(seed: dict) -> None:
          f'{seed["rows_used"]:,} rows · dataset version {prov.get("dataset_version")}'
          f'{" (a newer version exists)" if prov.get("latest_version") and prov.get("latest_version") != prov.get("dataset_version") else ""}'
          f' · fingerprint {esc((prov.get("content_sha256") or "")[:12])}</div>')
+    records = [r for r in seed.get("reconciliation") or [] if r.get("kind") == "dataset"]
     if seed.get("verification"):
-        verification_panel(seed["verification"], "Independent check of the baseline")
+        verification_panel(seed["verification"], "Independent check of the baseline",
+                           "Verified against records" if records else "Verified arithmetic")
+    for r in records:
+        html(f'<div class="ds-row-meta" style="padding:2px 0;">{badge("Reconciles" if r["agrees"] else "Does not reconcile", "verified" if r["agrees"] else "error")} '
+             f'{esc(r["label"])}: baseline inputs give {num(r["model_value"])}; {num(r["observed"])} from {esc(r["basis"])}</div>')
     for r in seed.get("reconciliation") or []:
+        if r.get("kind") == "dataset":
+            continue
         html(f'<div class="ds-row-meta" style="padding:2px 0;">{badge("Agrees" if r["agrees"] else "Differs", "verified" if r["agrees"] else "warn")} '
              f'{esc(r["label"])} against the approved metric “{esc(r["metric"])}”: model {num(r["model_value"])}, metric {num(r["observed"])}</div>')
 

@@ -18,7 +18,12 @@ def _strength(r: float) -> str:
 
 
 def top_correlations(df: pd.DataFrame, min_abs: float = MIN_ABS_R, limit: int = MAX_PAIRS) -> list[dict]:
+    from app import column_scale  # noqa: PLC0415
     num = df.select_dtypes("number")
+    from app.inquiry.catalog import tokens  # noqa: PLC0415
+    labels = [c for c in num.columns if (s := column_scale.classify(df, c)) is not None
+              and (s.kind in (column_scale.CODE, column_scale.UNCLEAR) or (s.kind == column_scale.IDENTIFIER and {"id", "ids", "uuid", "key"} & set(tokens(c))))]
+    num = num.drop(columns=labels)                     # a label written as a number does not correlate with anything; nor does a column nothing says is a quantity
     num = num.loc[:, num.nunique(dropna=True) > 1]
     if len(num) < MIN_ROWS or num.shape[1] < 2:
         return []

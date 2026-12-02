@@ -71,6 +71,9 @@ class Llama:
         self.otherwise, self.answers, self.calls = otherwise, answers or {}, []
         self.chat = NS(completions=self)
 
+    def with_options(self, **_):          # the gateway sets a per-attempt timeout this way
+        return self
+
     def create(self, model, max_tokens, messages, tools, tool_choice):
         tool = tools[0]["function"]["name"]
         self.calls.append(tool)
@@ -225,8 +228,8 @@ def test_the_backup_model_answers_when_the_first_one_is_rate_limited(client, sal
     assert run.question.status in ("verified", "unverified") and run.status["ai_notice"] is None, run.question.error
     assert run.dashboard["narrative"] == WRITTEN["narrative"]
     assert fake.llama.calls[0] == "submit_triage" and "compile_dashboard" in fake.llama.calls
-    assert fake.gemini.calls == ["submit_triage"] * (config.GEMINI_RATE_LIMIT_RETRIES + 1), \
-        "after the limit is reached once, later steps do not ask again"
+    # the gateway hands the step to the backup rather than waiting out the provider's 41 s, so Gemini is asked once
+    assert fake.gemini.calls == ["submit_triage"], "after the limit is reached once, later steps do not ask again"
 
 
 def test_a_backup_reply_with_only_the_verdict_is_accepted(providers):
@@ -294,9 +297,10 @@ def test_a_daily_quota_is_not_retried_and_the_provider_is_then_left_alone(provid
     for _ in range(3):
         with pytest.raises(runtime.ProviderUnavailable) as caught:
             call()
-        assert {f["kind"] for f in caught.value.failures} == {"rate_limited"}
-    assert len(fake.gemini.calls) == 1 and fake.sleeps == [], "no retries and no repeats of an exhausted daily quota"
-    assert len(fake.llama.calls) == 1
+        assert {f["kind"] for f in caught.value.failures} <= {"rate_limited", "quota_exhausted", "circuit_open"}, caught.value.failures
+    assert len(fake.gemini.calls) == 1, "no retries and no repeats of an exhausted daily quota"
+    # any wait belongs to the backup's own bounded transient retry (LLAMA_TRANSIENT_RETRIES), never to Gemini
+    assert len(fake.llama.calls) <= 3 * (1 + config.LLAMA_TRANSIENT_RETRIES) and len(fake.sleeps) <= len(fake.llama.calls)
     assert "quota_id=GenerateRequestsPerDayPerProjectPerModel-FreeTier limit=20" in caplog.text
     assert "Quota exceeded." not in caplog.text, "the provider's message is not logged"
 
@@ -306,11 +310,13 @@ def test_the_hold_ends_and_a_success_clears_it(providers, monkeypatch):
 
     now = {"t": 1000.0}
     monkeypatch.setattr(breaker, "_now", lambda: now["t"])
+    from app import llm_gateway
+    monkeypatch.setattr(llm_gateway, "_monotonic", lambda: now["t"])     # the gateway's circuit keeps its own clock
     fake = providers(Gemini(gemini_429), Llama(llama_429))
     with pytest.raises(runtime.ProviderUnavailable):
         call()
     tried = len(fake.gemini.calls)
-    assert tried == config.GEMINI_RATE_LIMIT_RETRIES + 1, "a per-minute limit still gets its bounded retries"
+    assert tried == 1, "with a backup to hand the step to, a 41 s limit is not waited out"
     now["t"] += 30
     with pytest.raises(runtime.ProviderUnavailable):
         call()
@@ -320,17 +326,24 @@ def test_the_hold_ends_and_a_success_clears_it(providers, monkeypatch):
     assert call() == {"x": "ok"} and breaker.blocked("gemini", config.GEMINI_MODEL) is None
 
 
-def test_one_overloaded_call_does_not_hold_a_provider_but_two_do(providers):
-    providers(Gemini(gemini_503), Llama({"x": "ok"}))
+def test_one_overloaded_call_does_not_hold_a_provider_but_repeated_ones_open_its_circuit(providers):
+    """Transient faults are counted by the gateway's circuit (llm_gateway.CircuitBreaker), not by the usage-limit hold."""
+    from app import llm_gateway
+
+    fake = providers(Gemini(gemini_503), Llama({"x": "ok"}))
     call()
     assert breaker.blocked("gemini", config.GEMINI_MODEL) is None
-    call()
-    assert breaker.blocked("gemini", config.GEMINI_MODEL)["kind"] == "overloaded"
+    assert llm_gateway.status()["providers"]["gemini"]["circuit"] == "closed", "one overloaded call is ordinary"
+    for _ in range(config.LLM_BREAKER_FAILURES):
+        call()
+    assert llm_gateway.status()["providers"]["gemini"]["circuit"] == "open"
+    made = len(fake.gemini.calls)
+    assert call() == {"x": "ok"} and len(fake.gemini.calls) == made, "an open circuit is not asked again"
 
 
-def test_the_backup_client_has_a_timeout_and_one_retry(monkeypatch):
+def test_the_backup_client_has_a_timeout_and_the_gateway_owns_the_retry(monkeypatch):
     monkeypatch.setattr(config, "LLAMA_API_KEY", "test-llama-key")
     monkeypatch.setattr(llama, "_client", None)
     client = llama.get_client()
-    assert client.timeout == config.LLAMA_REQUEST_TIMEOUT_SECONDS and client.max_retries == 1
+    assert client.timeout == config.LLAMA_REQUEST_TIMEOUT_SECONDS and client.max_retries == 0   # the one retry is the gateway's (LLAMA_TRANSIENT_RETRIES), inside the step's deadline
     monkeypatch.setattr(llama, "_client", None)

@@ -77,7 +77,8 @@ def fast_node(state: AgentState) -> dict:
         value = engine["value"]
         if value is None:
             return {"failed": True,
-                    "failure_reason": f"'{spec['formula']}' has no value on this dataset (no usable data in that column)."}
+                    "failure_reason": f"'{spec['formula']}' has no value on this dataset: "
+                                      f"{me.why_undefined(me.parse_formula(spec['formula']), me.apply_filters(me.load_frame(state['csv_path']), spec['filters']))}."}
         main = _kpi(label, fastpath.format_value(value, unit))
         rows = _kpi("Rows used", fastpath.format_value(float(engine["rows"])))
         kpis = [main, rows]
@@ -180,6 +181,12 @@ def investigate_node(state: AgentState) -> dict:
     question_id = state["question_id"]
     update_stage(question_id, "investigating", "Decomposing the change across periods and segments")
     investigation_id, spec = _load_or_create_investigation(question_id, state.get("route_spec") or {})
+    if not spec.get("formula"):
+        try:
+            spec = investigator.infer_spec(state["profile"], state["question_text"], state.get("approved_metrics") or [],
+                                           me.load_frame(state["csv_path"])) or spec
+        except (me.FormulaError, OSError, UnicodeDecodeError, ValueError):
+            pass
     if not spec.get("formula"):
         _save_investigation(investigation_id, {}, "failed")
         return {"failed": True, "failure_reason": "No metric could be identified to investigate."}

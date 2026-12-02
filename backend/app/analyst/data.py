@@ -15,12 +15,13 @@ def load_table(path: str) -> pd.DataFrame:
     stored as text are detected, not assumed (files stored before uploads were normalised still read correctly).
     The read report is kept in df.attrs["ingestion"]. Columns that look like dates are parsed."""
     from app import ingest
+    from app.dates import parse_dates
     df, report = ingest.read_table(path)
     df.attrs["ingestion"] = report
     df.columns = [str(c).strip() for c in df.columns]
     for c in df.columns:
         if df[c].dtype == object and re.search(r"date|month|week|period|time", c, re.I):
-            parsed = pd.to_datetime(df[c], errors="coerce")
+            parsed = parse_dates(df[c])
             if parsed.notna().mean() > 0.9:
                 df[c] = parsed
     # one shared reading of the columns (row index set aside, shifted rows realigned, "26.3k" counts read as numbers)

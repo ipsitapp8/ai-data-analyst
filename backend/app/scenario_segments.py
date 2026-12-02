@@ -214,7 +214,8 @@ def run(model: "str | dict", scope: pd.DataFrame, baseline_fn: Callable[[pd.Data
     }
     if verify:
         from app import scenario_verify
-        result["verification"] = scenario_verify.safe(scenario_verify.verify_segments, result, spec, reference)
+        result["verification"] = scenario_verify.with_baselines(
+            scenario_verify.safe(scenario_verify.verify_segments, result, spec, reference), [("", overall_b)])
     return result
 
 

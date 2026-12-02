@@ -28,6 +28,7 @@ from __future__ import annotations
 import itertools
 import math
 import random
+import re
 from typing import Any, Callable
 
 import numpy as np
@@ -508,6 +509,186 @@ def standard_scenarios(model: str, spread_pct: float) -> dict[str, dict]:
 
 # ------------------------------------------------------- baseline from data --
 
+# A column with one of these names records what each transaction actually came to.
+RECORDED_AMOUNT = re.compile(r"^(?:revenue|total_revenue|sales|total_sales|sales_amount|net_sales|amount|total_amount|line_total|turnover)$",
+                             re.IGNORECASE)
+RECORD_TOLERANCE = 0.005          # how far quantity × price may sit from a recorded amount column before they "differ"
+
+
+def _words(name: str) -> list[str]:
+    return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", str(name))]
+
+
+def _reads_as_line_total(name: str) -> bool:
+    words = set(_words(name))
+    return bool(words & {"total", "subtotal", "amount", "revenue", "turnover"}) and not words & {"unit", "price", "rate", "per", "each"}
+
+
+class _Records:
+    """The rows of a baseline, read once, and the totals that are computed from them rather than from a formula."""
+
+    def __init__(self, df: pd.DataFrame, filters: list | None):
+        try:
+            self.rows = me.apply_filters(df, filters)
+        except me.FormulaError as e:
+            raise ScenarioError(str(e)) from e
+
+    def column(self, name: str) -> pd.Series:
+        s = pd.to_numeric(self.rows[name], errors="coerce")
+        return s.where(s.abs() != math.inf)
+
+    def total(self, name: str) -> float:
+        return math.fsum(self.column(name).dropna())
+
+    def product(self, a: str, b: str) -> tuple[float, pd.Series]:
+        """Sum of a × b over the rows that record both, and which rows those are."""
+        x, y = self.column(a), self.column(b)
+        both = x.notna() & y.notna()
+        return math.fsum(x[both] * y[both]), both
+
+
+def _discounted(records: _Records, qty: str, price: str, numeric: set):
+    """app.revenue's calculation for these two columns when it takes a discount off, else None: the one definition of
+    revenue, so a baseline charges what every other analysis of the file charges."""
+    from app import revenue  # noqa: PLC0415 - revenue takes this module's tolerance
+    found = revenue.derive(records.rows, [c for c in records.rows.columns if c in numeric])
+    if found is None or not found.ok or found.recorded or not found.discount or (found.quantity, found.price) != (qty, price):
+        return None
+    return found
+
+
+def _net_price(records: _Records, qty: str, price: str, net, setv, inputs: dict, sources: dict, caveats: list) -> float:
+    """The price actually charged per unit, after discounts, such that price × units is the discounted revenue."""
+    tree = me.parse_formula(net.formula).row_expressions[0].tree
+    quantity = records.column(qty)
+    both = quantity.notna() & records.column(price).notna()
+    line = me.row_values(records.rows, tree)
+    total, weight = math.fsum(line[both].dropna()), math.fsum(quantity[both])
+    if weight > 0:
+        inputs["price"] = total / weight
+        sources["price"] = {"source": "dataset", "formula": f'{net.formula} / sum("{qty}")',
+                            "computation": {"kind": "formula_average", "formula": net.formula, "value": price, "weight": qty,
+                                            "columns": net.columns},
+                            "note": f"net of '{net.discount}': the average price charged per unit, so price × units is revenue "
+                                    "after discounts"}
+    else:
+        sources["price"] = {"source": "assumed", "formula": None,
+                            "note": f"the quantities on rows recording both add up to {weight:,.6g}, so there is no figure per "
+                                    "unit; enter a value"}
+    caveats.extend(note for note in net.notes if note not in caveats)
+    unpriced = quantity.notna() & records.column(price).isna()
+    if unpriced.any():
+        caveats.append(f"{int(unpriced.sum()):,} row(s) with {math.fsum(quantity[unpriced]):,.6g} units have no '{price}'. The "
+                       "average of the other rows is applied to them, which no record supports.")
+    return total
+
+
+def _per_unit_inputs(records: _Records, qty: str, amount: str | None, price: str | None, unit_cost: str | None,
+                     total_cost: str | None, numeric: set, setv, inputs: dict, sources: dict) -> tuple[list[dict], list[str]]:
+    """Price and unit cost of a unit-economics baseline, each reconciled with what the rows record.
+
+    A recorded amount is used when one is mapped: price = amounts / units, so price × units is the recorded total. A
+    per-unit column is weighted by quantity for the same reason; its simple average weights a one-unit line like a
+    thousand-unit line and does not reproduce any total."""
+    caveats: list[str] = []
+    reconciliation: list[dict] = []
+    quantity = records.column(qty)
+    units = records.total(qty)
+
+    negative = int((quantity < 0).sum())
+    if negative:
+        caveats.append(f"{negative:,} row(s) have a negative quantity (returns or corrections); units, revenue and cost are net of them.")
+
+    def weighted(name: str, column: str) -> float:
+        total, both = records.product(qty, column)
+        weight = math.fsum(quantity[both])
+        if weight > 0:
+            inputs[name] = total / weight
+            sources[name] = {"source": "dataset", "formula": f'sum("{qty}" × "{column}") / sum("{qty}")',
+                             "computation": {"kind": "weighted_average", "value": column, "weight": qty},
+                             "note": "weighted by quantity: multiplied by the units, it gives the total of quantity × the column"}
+        else:
+            sources[name] = {"source": "assumed", "formula": None,
+                             "note": f"the quantities on rows recording both add up to {weight:,.6g}, so there is no figure per unit; "
+                                     "enter a value"}
+        unpriced = quantity.notna() & records.column(column).isna()
+        if unpriced.any():
+            caveats.append(f"{int(unpriced.sum()):,} row(s) with {math.fsum(quantity[unpriced]):,.6g} units have no '{column}'. The "
+                           "average of the other rows is applied to them, which no record supports.")
+        return total
+
+    def reconcile(output: str, factor: str, observed: float, computation: dict, basis: str, agrees: bool | None = None) -> None:
+        if inputs.get(factor) is None:
+            return
+        model_value = inputs[factor] * units
+        close = math.isclose(model_value, observed, rel_tol=1e-9, abs_tol=1e-6)
+        reconciliation.append({"kind": "dataset", "output": output, "label": {"revenue": "Revenue", "variable_cost": "Variable cost"}[output],
+                               "factors": [factor, "volume"], "observed": observed, "model_value": model_value,
+                               "difference": model_value - observed, "agrees": close if agrees is None else agrees and close,
+                               "computation": computation, "basis": basis})
+
+    def compare_amounts(column: str, amounts: str, role: str) -> bool:
+        total, both = records.product(qty, column)
+        recorded = math.fsum(records.column(amounts)[both].dropna())
+        if abs(total - recorded) <= RECORD_TOLERANCE * max(abs(recorded), 1.0):
+            return True
+        caveats.append(f"Quantity × '{column}' gives {total:,.2f} where '{amounts}' records {recorded:,.2f} on the same rows "
+                       f"(discounts, taxes or list prices could explain this). {role}")
+        return False
+
+    if amount is not None:
+        setv("price", f'sum("{amount}") / sum("{qty}")')
+        recorded = records.total(amount)
+        reconcile("revenue", "price", recorded, {"kind": "sum", "columns": [amount]}, f"the amounts recorded in '{amount}'")
+        lost = records.column(amount).notna() & quantity.isna()
+        if lost.any():
+            caveats.append(f"{int(lost.sum()):,} row(s) record an amount but no quantity: their amounts are in revenue while their units "
+                           "are not counted, which raises the price per unit.")
+        unrecorded = quantity.notna() & records.column(amount).isna()
+        if unrecorded.any():
+            caveats.append(f"{int(unrecorded.sum()):,} row(s) record a quantity but no amount: their units are counted with no revenue, "
+                           "which lowers the price per unit.")
+        if price is not None:
+            compare_amounts(price, amount, "The recorded amounts are used.")
+    elif price is not None and (net := _discounted(records, qty, price, numeric)) is not None:
+        total = _net_price(records, qty, price, net, setv, inputs, sources, caveats)
+        reconcile("revenue", "price", total, {"kind": "formula_total", "formula": net.formula, "columns": net.columns},
+                  f"{net.label.lower()}, worked out record by record and added up")
+    elif price is not None:
+        line_total = weighted("price", price)
+        computation = {"kind": "sum_product", "columns": [qty, price]}
+        if _reads_as_line_total(price):
+            reconcile("revenue", "price", records.total(price), {"kind": "sum", "columns": [price]},
+                      f"'{price}' reads like the total of a line, not the price of one unit, so quantity × '{price}' is not revenue. "
+                      "Map it as the amount column instead", agrees=False)
+        else:
+            others = sorted(c for c in numeric if c not in (qty, price, unit_cost, total_cost)
+                            and RECORDED_AMOUNT.match(re.sub(r"[\s-]+", "_", str(c).strip())))
+            differing = [c for c in others if not compare_amounts(price, c, f"Map '{c}' as the amount column to use what was recorded.")]
+            if differing:
+                reconcile("revenue", "price", records.total(differing[0]), {"kind": "sum", "columns": [differing[0]]},
+                          f"the dataset records amounts in '{differing[0]}', which quantity × '{price}' does not match", agrees=False)
+            else:
+                reconcile("revenue", "price", line_total, computation, f"quantity × '{price}' added up row by row")
+                if not others:
+                    caveats.append(f"No recorded amount column is mapped. Revenue is quantity × '{price}', which is right only if '{price}' "
+                                   "is what was actually charged for one unit (no discounts, taxes or refunds recorded elsewhere).")
+        for count, what in ((int((records.column(price) < 0).sum()), "a negative"), (int((records.column(price) == 0).sum()), "a zero")):
+            if count:
+                caveats.append(f"{count:,} row(s) have {what} '{price}'; they are included as recorded.")
+
+    if total_cost is not None:
+        setv("unit_cost", f'sum("{total_cost}") / sum("{qty}")')
+        reconcile("variable_cost", "unit_cost", records.total(total_cost), {"kind": "sum", "columns": [total_cost]},
+                  f"the costs recorded in '{total_cost}'")
+        if unit_cost is not None:
+            compare_amounts(unit_cost, total_cost, "The recorded costs are used.")
+    elif unit_cost is not None:
+        total = weighted("unit_cost", unit_cost)
+        reconcile("variable_cost", "unit_cost", total, {"kind": "sum_product", "columns": [qty, unit_cost]},
+                  f"quantity × '{unit_cost}' added up row by row")
+    return reconciliation, caveats
+
 def baseline_from_dataset(df: pd.DataFrame, profile: dict, model: str, mapping: dict,
                           filters: list | None = None) -> dict:
     """Derive baseline inputs from dataset columns. Each input comes back with
@@ -532,6 +713,8 @@ def baseline_from_dataset(df: pd.DataFrame, profile: dict, model: str, mapping: 
 
     inputs: dict[str, float | None] = {k: None for k in spec}
     sources: dict[str, dict] = {}
+    reconciliation: list[dict] = []
+    caveats: list[str] = []
 
     def setv(name: str, formula: str) -> None:
         inputs[name] = value(formula)
@@ -543,15 +726,8 @@ def baseline_from_dataset(df: pd.DataFrame, profile: dict, model: str, mapping: 
         if qty is None:
             raise ScenarioError("unit_economics needs a quantity column")
         setv("volume", f'sum("{qty}")')
-        if amount is not None:
-            setv("price", f'sum("{amount}") / sum("{qty}")')
-        elif price is not None:
-            setv("price", f'avg("{price}")')
-            sources["price"]["note"] = "simple average of the price column; not weighted by quantity"
-        if total_cost is not None:
-            setv("unit_cost", f'sum("{total_cost}") / sum("{qty}")')
-        elif unit_cost is not None:
-            setv("unit_cost", f'avg("{unit_cost}")')
+        reconciliation, caveats = _per_unit_inputs(_Records(df, filters), qty, amount, price, unit_cost, total_cost, numeric,
+                                                   setv, inputs, sources)
     else:
         visitors, orders, revenue, spend = (col("visitors_column"), col("orders_column"),
                                             col("revenue_column"), col("spend_column"))
@@ -563,9 +739,23 @@ def baseline_from_dataset(df: pd.DataFrame, profile: dict, model: str, mapping: 
             setv("average_order_value", f'sum("{revenue}") / sum("{orders}")')
         if spend is not None:
             setv("cost_per_visitor", f'sum("{spend}") / sum("{visitors}")')
+        records = _Records(df, filters)
+        if revenue is not None and None not in (inputs["average_order_value"], inputs["conversion_rate"]):
+            reconciliation.append(_funnel_entry("revenue", "Revenue", ["visitors", "conversion_rate", "average_order_value"], inputs,
+                                                records.total(revenue), revenue))
+        if spend is not None and inputs["cost_per_visitor"] is not None:
+            reconciliation.append(_funnel_entry("spend", "Spend", ["visitors", "cost_per_visitor"], inputs, records.total(spend), spend))
     missing = [k for k, v in inputs.items() if v is None]
     for k in missing:
-        sources[k] = {"source": "assumed", "formula": None,
-                      "note": "The dataset has no column mapped for this input; enter a value."}
+        if k not in sources or sources[k].get("formula"):
+            sources[k] = {"source": "assumed", "formula": None,
+                          "note": "The dataset has no column mapped for this input; enter a value."}
     return {"model": model, "inputs": inputs, "sources": sources, "missing": missing,
-            "rows_used": int(len(me.apply_filters(df, filters)))}
+            "rows_used": int(len(me.apply_filters(df, filters))), "reconciliation": reconciliation, "caveats": caveats}
+
+
+def _funnel_entry(output: str, label: str, factors: list[str], inputs: dict, observed: float, column: str) -> dict:
+    model_value = math.prod(inputs[f] for f in factors)
+    return {"kind": "dataset", "output": output, "label": label, "factors": factors, "observed": observed, "model_value": model_value,
+            "difference": model_value - observed, "agrees": math.isclose(model_value, observed, rel_tol=1e-9, abs_tol=1e-6),
+            "computation": {"kind": "sum", "columns": [column]}, "basis": f"the figures recorded in '{column}'"}

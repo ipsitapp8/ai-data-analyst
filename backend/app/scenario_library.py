@@ -7,17 +7,20 @@ data has moved on the scenario says so and keeps the numbers it was saved with.
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import hashlib
 import io
 import json
+import os
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app import scenario_model_store as store
-from app import scenarios
+from app import provenance, scenarios, semantic
 from app.dataset_versions import latest_version
-from app.models import Dataset, DatasetVersion, Scenario, ScenarioEvidence
+from app.models import Dataset, DatasetVersion, Scenario, ScenarioEvidence, SemanticMetric, SemanticMetricVersion
 
 LIBRARY_VERSION = "scenario-library.1"
 FORMATS = ("json", "csv", "md")
@@ -26,39 +29,172 @@ FORMATS = ("json", "csv", "md")
 # ================================================================== freshness ==
 
 def freshness(db: Session, team_id: int, row: Scenario) -> dict:
-    """Is what was saved still what the data and the model say? `status` is one of
-    current / typed_inputs (no dataset was used) / stale (newer data exists) / changed (the pinned data's recorded fingerprint no longer
-    matches what was saved) / unavailable (the dataset or version is gone). `reasons` lists everything found, in plain words."""
+    """Is what was saved still what the data and the definitions say? `status` is one of
+    current / typed_inputs (no dataset was used) / stale (newer data exists) / redefined (an approved metric or a model binding the
+    baseline was taken with has changed) / unverified (saved before metric versions were recorded, and a bound metric has changed
+    since) / changed (the pinned data is no longer what the scenario was saved with) / unavailable (the dataset or version is gone).
+    `reasons` lists everything found, in plain words. `baseline_outdated` is present, and true, when the saved baseline is no longer
+    what the current data and definitions would give; `baseline_unverified` when that cannot be told. Either way the numbers are kept
+    as a record, marked, and not carried into an update without saying so."""
     reasons: list[str] = []
     status = "typed_inputs"
+    outdated = False
     src = ((row.adjustments_json or {}).get("baseline_source") or {})
     prov = src.get("provenance") or {}
     if row.dataset_id is not None:
         status = "current"
         dataset = db.get(Dataset, row.dataset_id)
         if dataset is None or dataset.team_id != team_id:
-            status = "unavailable"
+            status, outdated = "unavailable", True
             reasons.append("The dataset this scenario was built from is no longer available. The saved numbers are unchanged.")
         else:
             pinned = db.get(DatasetVersion, row.dataset_version_id) if row.dataset_version_id else None
             latest = latest_version(db, dataset)
             if row.dataset_version_id and pinned is None:
-                status = "unavailable"
+                status, outdated = "unavailable", True
                 reasons.append("The dataset version this scenario was built from is no longer available.")
             else:
-                if pinned is not None and prov.get("content_sha256") and pinned.content_sha256 and pinned.content_sha256 != prov["content_sha256"]:
-                    status = "changed"
+                if pinned is not None and _data_changed(pinned, prov.get("content_sha256")):
+                    status, outdated = "changed", True
                     reasons.append("The data recorded for that version no longer matches what this scenario was saved with.")
-                if pinned is not None and latest is not None and latest.version_number > pinned.version_number and status == "current":
-                    status = "stale"
                 if pinned is not None and latest is not None and latest.version_number > pinned.version_number:
+                    status, outdated = "stale" if status == "current" else status, True
                     reasons.append(f"This scenario uses version {pinned.version_number} of the dataset; version {latest.version_number} exists now. "
-                                   "Its baseline was not changed. Re-take the baseline from the new version to compare.")
+                                   "Its baseline was not changed, so it is out of date. Re-take the baseline from the new version to compare.")
+    redefined = definition_changes(db, team_id, row)
+    if redefined:
+        status, outdated = "redefined" if status in ("current", "typed_inputs") else status, True
+        reasons.extend(redefined)
+    unverified = unverified_definitions(db, team_id, row)
+    if unverified:
+        status = "unverified" if status in ("current", "typed_inputs") else status
+        reasons.extend(unverified)
     note = model_note(db, team_id, row.model)
     if note:
         reasons.append(note)
-    return {"status": status, "reasons": reasons, "pinned_version": src.get("dataset_version") or prov.get("dataset_version"),
-            "latest_version": prov.get("latest_version") if status == "typed_inputs" else _latest_number(db, row)}
+    out = {"status": status, "reasons": reasons, "pinned_version": src.get("dataset_version") or prov.get("dataset_version"),
+           "latest_version": prov.get("latest_version") if status == "typed_inputs" else _latest_number(db, row)}
+    if outdated:
+        out["baseline_outdated"] = True
+    if unverified:
+        out["baseline_unverified"] = True
+    return out
+
+
+@lru_cache(maxsize=256)
+def _hash_of(path: str, size: int, modified: int) -> str | None:
+    return provenance.file_sha256(path)
+
+
+def _data_changed(version: DatasetVersion, saved_sha: str | None) -> bool:
+    """Whether the version's data is not what the scenario was saved with: the recorded fingerprint differs from the saved one, or
+    the file itself no longer has the recorded fingerprint (it was overwritten in place)."""
+    recorded = version.content_sha256
+    if saved_sha and recorded and recorded != saved_sha:
+        return True
+    try:
+        info = os.stat(version.filepath)
+    except (OSError, TypeError):
+        return bool(saved_sha or recorded)          # the file that was fingerprinted is gone
+    now = _hash_of(version.filepath, info.st_size, info.st_mtime_ns)
+    return bool(recorded and now and now != recorded)
+
+
+def definition_changes(db: Session, team_id: int, row: Scenario) -> list[str]:
+    """What has changed, since the baseline was taken, in the approved metrics and model bindings that produced it."""
+    lineage = (((row.adjustments_json or {}).get("baseline_source") or {}).get("lineage") or {})
+    out: list[str] = []
+    for name, used in lineage.items():
+        metric = db.get(SemanticMetric, used.get("metric_id"))
+        label = used.get("metric") or "the metric"
+        if metric is None or metric.team_id != team_id:
+            out.append(f"The metric '{label}' that gave the baseline '{name}' no longer exists, so that baseline is out of date.")
+            continue
+        if metric.status != "approved":
+            out.append(f"The metric '{metric.name}' that gave the baseline '{name}' is now {metric.status}, so that baseline no longer "
+                       "rests on an approved definition.")
+        elif metric.current_version != used.get("metric_version"):
+            out.append(f"The baseline '{name}' was taken with version {used.get('metric_version')} of the metric '{metric.name}'; "
+                       f"version {metric.current_version} is the definition now, so that baseline is out of date.")
+    changed = changed_bindings(db, team_id, row.model) if row.dataset_id is not None else []
+    if changed:
+        out.append("The current version of the custom model takes " + ", ".join(changed) + " from a different definition, so the "
+                   "saved baseline is out of date.")
+    return out
+
+
+def metric_bindings(db: Session, team_id: int, ref: str) -> dict[str, dict]:
+    """The inputs of a custom model version whose baseline comes from an approved metric (directly or through a term)."""
+    if not store.is_custom(ref):
+        return {}
+    try:
+        model_id, number = store.parse_ref(ref)
+        model = store.owned(db, team_id, model_id)
+        inputs = store.version_definition(db, model, number or model.current_version)["definition"]["inputs"]
+    except scenarios.ScenarioError:
+        return {}
+    return {name: r["source"] for name, r in inputs.items() if (r.get("source") or {}).get("type") in ("metric", "term")}
+
+
+def unrecorded_inputs(db: Session, team_id: int, row: Scenario) -> dict[str, str]:
+    """{input: when it was saved} for baseline inputs bound to a metric whose version was never recorded. A scenario saved before
+    versions were recorded carries none of the markers; copying or editing it keeps the list for the values that did not change."""
+    src = (row.adjustments_json or {}).get("baseline_source") or {}
+    if row.dataset_id is None:
+        return {}
+    if "unrecorded" in src:
+        return dict(src["unrecorded"])
+    if "lineage" in src or src.get("lineage_recorded") or row.created_at is None:
+        return {}
+    return {name: row.created_at.isoformat() for name in metric_bindings(db, team_id, row.model)}
+
+
+def unverified_definitions(db: Session, team_id: int, row: Scenario) -> list[str]:
+    """For inputs with no recorded metric version: nothing when the definition in force today was already in force when the
+    scenario was saved, and otherwise why it cannot be told which definition gave the saved number."""
+    unrecorded = unrecorded_inputs(db, team_id, row)
+    if not unrecorded:
+        return []
+    bindings = metric_bindings(db, team_id, row.model)
+    out: list[str] = []
+    for name, saved in unrecorded.items():
+        source = bindings.get(name)
+        if source is None:
+            continue
+        start = (f"This scenario was saved before the app recorded which metric versions gave a baseline. Whether the baseline "
+                 f"'{name}' still matches its definition cannot be verified: ")
+        if source["type"] == "metric":
+            metric = db.get(SemanticMetric, source.get("metric_id"))
+        else:
+            found = semantic.resolve(db, team_id, row.dataset_id, source.get("term") or "")
+            metric = db.get(SemanticMetric, found["metrics"][0]["id"]) if len(found["metrics"]) == 1 and not found["ambiguous"] else None
+        if metric is None or metric.team_id != team_id:
+            out.append(start + "the metric it is bound to can no longer be identified.")
+            continue
+        if metric.status != "approved":
+            out.append(start + f"the metric '{metric.name}' is now {metric.status}.")
+            continue
+        current = db.query(SemanticMetricVersion).filter_by(metric_id=metric.id, version=metric.current_version).first()
+        approved = current.approved_at if current is not None else None
+        if approved is None or approved.replace(tzinfo=None) > dt.datetime.fromisoformat(saved).replace(tzinfo=None):
+            out.append(start + f"version {metric.current_version} of the metric '{metric.name}' was approved after it was saved.")
+    return out
+
+
+def changed_bindings(db: Session, team_id: int, ref: str) -> list[str]:
+    """Inputs whose data binding differs between the model version a scenario uses and the current version."""
+    if not store.is_custom(ref):
+        return []
+    try:
+        model_id, number = store.parse_ref(ref)
+        model = store.owned(db, team_id, model_id)
+        if number is None or model.current_version <= number:
+            return []
+        then = store.version_definition(db, model, number)["definition"]["inputs"]
+        now = store.version_definition(db, model, model.current_version)["definition"]["inputs"]
+    except scenarios.ScenarioError:
+        return []
+    return [r.get("label") or name for name, r in then.items() if (now.get(name) or {}).get("source") != r.get("source")]
 
 
 def _latest_number(db: Session, row: Scenario) -> int | None:
@@ -121,7 +257,7 @@ def compare(items: list[dict]) -> dict:
     if len(versions) > 1:
         warnings.append("These scenarios were built from different versions of the data.")
     for it in items:
-        if it["freshness"]["status"] in ("stale", "changed", "unavailable"):
+        if it["freshness"]["status"] in ("stale", "redefined", "unverified", "changed", "unavailable"):
             warnings.append(f"'{it['name']}': {it['freshness']['reasons'][0]}" if it["freshness"]["reasons"] else f"'{it['name']}' is {it['freshness']['status']}.")
     scen = [r for r in rows if r["scenario"] != "baseline" and r["value"] is not None]
     ranked = sorted(scen, key=lambda r: r["value"], reverse=True)

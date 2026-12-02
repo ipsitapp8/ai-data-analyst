@@ -46,6 +46,20 @@ def _column_summary(profile: dict) -> str:
     return ", ".join(f"{c['name']} ({c['kind']})" for c in cols) or "(no columns)"
 
 
+_USAGE_LIMIT_KINDS = ("rate_limited", "quota_exhausted")
+
+
+def _hit_usage_limit(e: Exception) -> bool:
+    """True when the failure is a provider's usage limit. Read from the structured record, never from message text:
+    a ProviderUnavailable carries one {"provider", "kind", "status"} per provider (so it works whichever provider hit
+    the limit, Gemini or not), and a raw SDK error carries its own status code. Text such as a model name that
+    happens to contain "429" is not a rate limit."""
+    for f in getattr(e, "failures", None) or []:
+        if f.get("kind") in _USAGE_LIMIT_KINDS or f.get("status") == 429:
+            return True
+    return any(getattr(e, a, None) == 429 for a in ("status_code", "code"))
+
+
 def triage_node(state: AgentState) -> dict:
     question_id = state["question_id"]
     question = (state.get("question_text") or "").strip()
@@ -81,6 +95,8 @@ User's question: {question!r}
         if isinstance(e, runtime.RunAborted) and not isinstance(e, runtime.ProviderUnavailable):
             raise  # cancelled, past deadline or over budget: stop here
         if isinstance(e, runtime.ProviderUnavailable):
+            if _hit_usage_limit(e):
+                logger.warning("Triage: the AI providers' usage limit was reached; the run is left to the rule-based engine.")
             # No model at all. That says nothing about the question, so it is never "rejected": the graph answers it
             # with the rule-based engine, or reports the provider failure (app/agents/offline.py).
             raise

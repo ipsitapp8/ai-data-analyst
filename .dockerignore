@@ -1,4 +1,11 @@
 .env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+.streamlit/secrets.toml.*
 .venv/
 venv/
 __pycache__/
@@ -10,3 +17,5 @@ backend/data/
 *.md
 !README.md
 web/
+/*.csv
+/*.xlsx

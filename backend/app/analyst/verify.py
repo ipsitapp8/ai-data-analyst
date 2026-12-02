@@ -615,7 +615,7 @@ def _measure_mismatch(req, ok_calls: list, out: dict, memory: dict, df: pd.DataF
     groups = set()
     for c in ok_calls:
         a, r = c.get("args") or {}, c.get("result") or {}
-        groups |= {a.get("group_by"), a.get("group"), r.get("group"), r.get("group_by")} - {None}
+        groups |= {a.get("group_by"), a.get("group"), a.get("per"), r.get("group"), r.get("group_by")} - {None}
     if any(c.get("tool") == "calculator" for c in ok_calls):
         groups.add(((memory.get("last_calc") or {}).get("spec") or {}).get("group_by"))
     groups.discard(None)
@@ -674,8 +674,9 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
                                                 "ok": False, "detail": "; ".join(stated)}]}
     if out.get("plan_source") in ("metric", "model_calc", "refine"):
         claims = [_calc_claim(memory)]
-    elif ok_calls[0].get("tool") in ("correlation", "rank_groups", "understand", "bands", "describe_column",
-                                     "compare_groups") \
+    elif (ok_calls[0].get("tool") in ("correlation", "rank_groups", "understand", "bands", "describe_column", "compare_groups")
+          or (ok_calls[0].get("tool") == "compute_metric"
+              and ((ok_calls[0].get("result") or {}).get("per") or (ok_calls[0].get("result") or {}).get("groups")))) \
             and _directly_checkable(ok_calls[0], df) and not (ok_calls[0].get("args") or {}).get("filters"):
         claims = [{"direct": ok_calls[0]}] + [
             {"unverifiable": f"a supporting analysis ({c.get('tool')}) shown with the headline"} for c in ok_calls[1:]]
@@ -728,11 +729,53 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
     return {"status": status, "checks": checks}
 
 
+_GROUP_AGGS = {"sum", "avg", "mean", "median", "min", "max", "count", "count_distinct", "std", "var"}
+
+
+def _check_grouped_metric(r: dict, d: pd.DataFrame, same) -> tuple[str, list[dict]]:
+    """A per-group total, average, count ... recomputed with plain pandas from the records: every group shown (its value
+    and its record count), how many groups there are, and which one leads."""
+    agg, col, by = r["aggregation"], r.get("column"), r["group_by"]
+    d = d[d[by].notna()]
+    keys = d[by].astype(str)
+    if col and agg not in ("count", "count_distinct"):
+        x = pd.to_numeric(d[col], errors="coerce")
+    out = []
+
+    def want(mask):
+        if agg == "count":
+            return int(d.loc[mask, col].notna().sum()) if col else int(mask.sum())
+        if agg == "count_distinct":
+            return int(d.loc[mask, col].nunique())
+        v = x[mask].dropna()
+        if not len(v):
+            return None
+        return float({"sum": v.sum(), "avg": v.mean(), "mean": v.mean(), "median": v.median(), "min": v.min(),
+                      "max": v.max(), "std": v.std(ddof=1) if len(v) > 1 else float("nan"),
+                      "var": v.var(ddof=1) if len(v) > 1 else float("nan")}[agg])
+    for g in r["groups"]:
+        m = (keys == str(g["group"])).to_numpy()
+        got = want(m)
+        ok = (got is None and g.get("value") is None) or (got is not None and g.get("value") is not None and same(g["value"], got, 1e-9))
+        out.append({"check": f"independent recomputation: {agg} for {by} = {g['group']}", "ok": ok,
+                    "detail": f"{g['group']}: shown {g.get('value')}, recomputed {got}"})
+    if r.get("groups_total") is not None:
+        n = int(keys.nunique())
+        out.append({"check": f"independent recomputation: number of {by} values", "ok": n == r["groups_total"],
+                    "detail": f"{by} values: shown {r['groups_total']}, recomputed {n}"})
+    return ("verified" if all(c["ok"] for c in out) else "failed"), out
+
+
 def _directly_checkable(call: dict, df: pd.DataFrame) -> bool:
     """The result names the columns its figures came from, and they are in the data."""
     r, t = call.get("result") or {}, call.get("tool")
     need = {"correlation": ("x", "y"), "rank_groups": ("group", "measure"), "bands": ("column",),
             "describe_column": ("column",), "understand": (), "compare_groups": ("outcome", "group")}.get(t)
+    if t == "compute_metric" and r.get("per") and r.get("column") in df.columns and r["per"] in df.columns:
+        return True
+    if t == "compute_metric" and r.get("groups") and r.get("group_by") in df.columns and r.get("aggregation") in _GROUP_AGGS \
+            and (r.get("column") in df.columns or (not r.get("column") and r["aggregation"] == "count")):
+        return True
     if need is None or not r:
         return False
     return all(r.get(k) in df.columns for k in need) and (t != "understand" or "rows" in r)
@@ -760,6 +803,13 @@ def _direct_check(call: dict, df: pd.DataFrame, scope: dict | None) -> tuple[str
 
     def same(a, b, tol=1e-9):
         return a is not None and b is not None and math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=tol)
+    if call["tool"] == "compute_metric" and r.get("per"):
+        from app.analyst import per_entity
+        out = per_entity.recompute(possible(d, r["column"]), r)
+        return ("verified" if all(c["ok"] for c in out) else "failed"), out
+    if call["tool"] == "compute_metric":
+        return _check_grouped_metric(r, d if not r.get("column") or r["aggregation"] in ("count", "count_distinct")
+                                     else possible(d, r["column"]), same)
     if call["tool"] == "understand":
         # a profile of the table: its record, column, missing-cell and duplicate counts, recomputed
         for label, shown, want in (("records", r.get("rows"), len(d)), ("columns", r.get("columns"), d.shape[1]),

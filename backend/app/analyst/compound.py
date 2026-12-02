@@ -25,7 +25,8 @@ from app.analyst.semantics import additive, aggregation_problem, profile
 
 AGG_WORD = {"avg": "average", "var": "variance", "std": "standard deviation", "sum": "total", "min": "minimum",
             "max": "maximum", "median": "median", "count": "count"}
-PANDAS_AGG = {"avg": "mean", "var": "var", "std": "std", "sum": "sum", "min": "min", "max": "max", "median": "median"}
+PANDAS_AGG = {"avg": "mean", "var": "var", "std": "std", "sum": "sum", "min": "min", "max": "max", "median": "median",
+              "count": "count"}
 DAYS = {"D": 1.0, "W": 7.0, "M": 365.25 / 12, "Q": 365.25 / 4, "Y": 365.25}
 PERIOD = {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}
 
@@ -135,7 +136,80 @@ def run_summary(d: Deliverable, df, ctx):
             "summary": r, "calls": [{"tool": "describe_dataset", "status": "ok"}]}
 
 
+def _independent_mask(df: pd.DataFrame, entities: dict) -> pd.Series:
+    """The records of a scope, selected again without the tool's filter code: the count's independent recomputation."""
+    keep = np.ones(len(df), dtype=bool)
+    for col, val in (entities or {}).items():
+        want = {str(v).strip().casefold() for v in (val if isinstance(val, list) else [val])}
+        keep &= np.array([str(x).strip().casefold() in want if x is not None and x == x else False for x in df[col]])
+    return pd.Series(keep, index=df.index)
+
+
+def _count_call(df, counted, filters, group_by=None):
+    args = {"aggregation": "count_distinct" if counted else "count"}
+    if counted:
+        args["column"] = counted
+    if filters:
+        args["filters"] = filters
+    if group_by:
+        args["group_by"] = group_by
+        args["order"] = "desc"
+    call = tools.validate_call({"tool": "compute_metric", "args": args}, df)
+    return call, tools.run(call, df, {})
+
+
+def run_count(d: Deliverable, df, ctx):
+    """"How many patients are from Bengaluru": the records in scope, or the distinct values of the counted column
+    (patients who repeat across records are counted once). Computed by the compute_metric tool, recomputed here."""
+    if d.counted is not None and d.counted not in df.columns:
+        raise StepError(f"`{d.counted}` is not a column of this data")
+    sub, scope, filters = _scope(df, d.entities)
+    call, r = _count_call(df, d.counted, filters)
+    v = r.get("value")
+    picked = df[_independent_mask(df, d.entities)]
+    check = (len({x for x in picked[d.counted].tolist() if x is not None and x == x}) if d.counted
+             else int(len(picked)))
+    ok = v is not None and int(round(float(v))) == check
+    what = f"distinct {d.counted}" if d.counted else "records"
+    text = (f"Scope: {scope}.\n\n" if d.entities else "") + _tbl(
+        [{"count": f"number of {what}", "value": f"{int(v):,}" if v is not None else "—",
+          "of all records": f"{len(sub):,} of {len(df):,}", "check": "✓" if ok else "✗"}],
+        ["count", "value", "of all records", "check"])
+    if d.counted:
+        text += (f"\n\n_Counted as distinct `{d.counted}` values: a {d.counted} that appears in several records is "
+                 "counted once._")
+    return {"text": text, "values": {what: v}, "verified": ok,
+            "calls": [{**call, "status": "ok", "result": {"value": v, "rows": r.get("rows")}}]}
+
+
+def run_count_breakdown(d: Deliverable, df, ctx, ranking=False):
+    sub, scope, filters = _scope(df, d.entities)
+    call, r = _count_call(df, d.counted, filters, group_by=d.group_by)
+    groups = [g for g in r.get("groups", []) if g.get("value") is not None]
+    picked = df[_independent_mask(df, d.entities)]
+    check = (picked.groupby(d.group_by)[d.counted].nunique() if d.counted else picked.groupby(d.group_by).size())
+    check.index = check.index.map(str)
+    ok = bool(groups) and all(g["group"] in check.index and int(g["value"]) == int(check[g["group"]]) for g in groups)
+    if ranking:
+        groups = sorted(groups, key=lambda g: g["value"], reverse=d.order_dir == "desc")
+        if d.top:
+            groups = groups[: d.top]
+    what = f"distinct {d.counted}" if d.counted else "records"
+    head = f"number of {what}"
+    rows = [{**({"rank": i + 1} if ranking else {}), d.group_by: g["group"], head: f"{int(g['value']):,}"}
+            for i, g in enumerate(groups)]
+    text = (f"Scope: {scope}.\n\n" if d.entities else "") + _tbl(rows, (["rank"] if ranking else []) + [d.group_by, head])
+    if ranking and groups:
+        text += f"\n\n**{'Most' if d.order_dir == 'desc' else 'Fewest'}: {groups[0]['group']}** ({int(groups[0]['value']):,})."
+    chart = {"type": "bar", "title": f"{head} by {d.group_by}" + (f" ({scope})" if d.entities else ""),
+             "x": d.group_by, "y": "count", "data": [{d.group_by: g["group"], "count": g["value"]} for g in groups]}
+    return {"text": text, "values": {g["group"]: g["value"] for g in groups}, "verified": ok,
+            "calls": [{**call, "status": "ok", "result": {"groups": groups}}], "chart": chart}
+
+
 def run_stat(d: Deliverable, df, ctx):
+    if d.stat == "count" and (d.counted or not d.measures):
+        return run_count(d, df, ctx)
     if not d.measures:
         raise StepError(d.detail or "no measure was named")
     sub, scope, filters = _scope(df, d.entities)
@@ -168,6 +242,8 @@ def run_stat(d: Deliverable, df, ctx):
 
 
 def run_breakdown(d: Deliverable, df, ctx, ranking=False):
+    if d.stat == "count" and (d.counted or not d.measures):
+        return run_count_breakdown(d, df, ctx, ranking=ranking)
     m = d.measures[0] if d.measures else None
     if not m:
         raise StepError("no measure was named")

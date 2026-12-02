@@ -79,6 +79,7 @@ def test_example_is_decomposed_into_every_deliverable(timesheet):
     kinds = [d.kind for d in ds]
     assert kinds == ["summary", "stat", "stat", "target_check", "forecast", "chart"]
     assert [d.stat for d in ds if d.kind == "stat"] == ["avg", "var"]
+    assert [d.measures for d in ds if d.kind == "stat"] == [["hours_worked"], ["hours_worked"]]
     assert all(d.entities == {} for d in ds[:3])                       # the summary and statistics are dataset-wide
     tc, fc, ch = ds[3], ds[4], ds[5]
     assert tc.entities == {"employee": "Rahul"} and tc.target == 300 and tc.period == "M"

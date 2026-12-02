@@ -15,10 +15,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from app.analyst import scope
 from app.analyst import explain, orchestrator, scope, semantics
 from app.analyst.data import load_table
 
 from test_analyst_stage1_guards import TODAY, _creators, _orders, _shifts, _tickets, pinned_clock  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _pinned_today(monkeypatch):
+    """The data is generated relative to TODAY, so the product's clock is pinned to the same day."""
+    monkeypatch.setattr(scope, "today", lambda: TODAY)
 
 
 @pytest.fixture(scope="module")

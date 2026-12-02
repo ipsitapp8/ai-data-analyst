@@ -134,6 +134,17 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
     # A file of several tables stacked in one sheet: the question is answered on ONE of them, chosen before any
     # measure, group or filter is read, so no other table's records or empty columns take part (app/analyst/tables.py)
     df, message, table_note = _logical_table(message, df, memory)
+    # a file that records no revenue but has quantity, price (and a discount): revenue is the one calculation every page uses
+    # (app.revenue), worked out record by record and added as a column, so a total, a ranking and a trend agree with the rest
+    if not isinstance(table_note, dict) and not any(str(c).strip().lower() == "revenue" for c in df.columns):
+        from app import revenue as _revenue
+        from app.inquiry import money as _money
+        if _revenue.asks_revenue(message):
+            made, _ = _money.calculation(df)
+            if made:
+                df = _money.with_calculated(df, {**made, "column": "revenue"})
+                line = "_Revenue is not recorded in this data; it is calculated record by record: " + " ".join(made["notes"]) + "_"
+                table_note = f"{table_note}\n\n{line}" if table_note else line
     # "within the highest-revenue region": the group is found from the data (shared ranking rule) and the question
     # then reads "within East" for every later step -- scope, planner and verifier see one, named group
     ranked = scoping.superlative_group(message, df) if not isinstance(table_note, dict) else None
@@ -188,7 +199,13 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         if memory.get("_said"):
             memory["_prev_said"] = memory["_said"]   # the previous request (context for the model decomposer)
         memory["_said"] = said               # the user's own words, before any reference was resolved in place
-        out = _dispatch(message, df, memory, model_on, filename, started, chart_kind)
+        from app.analyst import per_entity as _per_entity
+        # "Average revenue per customer": each customer's records added up, then averaged -- not the average of the records
+        # grouped by customer. A fixed reading, answered by Silt's own tool before any other path can take it.
+        if df is not None and _per_entity.plan(message.lower(), df):
+            out = _ask_planned(message, df, memory, False, started)
+        else:
+            out = _dispatch(message, df, memory, model_on, filename, started, chart_kind)
     except tools.RoleRefusal as e:
         # the aggregation asked for has no meaning for what the column is (an identifier averaged or ranked on, a
         # price or rate added up): said plainly, by whichever path met it -- never computed with a warning
@@ -1228,6 +1245,18 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
                       calls=calls,
                       notes=[f"Computed record by record with pandas: {rec['profit']} against {rec['revenue']} − "
                              f"{rec['cost']} over {rec['records']:,} records."])
+    # "Show the monthly patient visit trend", "how many patients visited each month": records counted per calendar
+    # period (router.record_count_trend) -- before a value-frequency table of the id, or one all-time total, can
+    # answer a question about time. Its scope (a named city, a date window) is applied to the records first.
+    counted_trend = router.record_count_trend(message, df) if df is not None else None
+    if counted_trend is not None:
+        csc = scoping.establish(message, df, memory)
+        if not csc.get("clarify"):
+            cdf = df[scoping.mask(df, csc)] if scoping.active(csc) else df
+            out = _ask_routed(message, cdf, memory, counted_trend, model_on, filename, started)
+            if scoping.active(csc):
+                out["answer"] = f"**Scope:** {scoping.describe(csc)} — {len(cdf):,} of {len(df):,} records.\n\n" + out["answer"]
+            return out
     # 1. conversation about the previous answer, recommendations, "why is X doing badly?"
     if not memory.get("investigation") and finding_ref(message, 0) is not None and re.search(
             r"\b(finding|findings|found|point|item|issue|insight|observation)\b", message, re.I):
@@ -3137,7 +3166,8 @@ def _ask_forecast(message, df, memory, model_on, started, sc=None) -> dict | Non
         column = t["column"]
     try:
         f = followup.forecast(df, memory, column, sc, derived=derived, label=t.get("phrase") if derived else None,
-                              period=followup.requested_freq(message), target_date=followup.requested_date(message))
+                              period=followup.requested_freq(message), target_date=followup.requested_date(message),
+                              count=followup.requested_count(message))
     except LookupError:
         return _reply("Which value should I forecast? Name it, or compute it first.", "tool", model_on, started,
                       plan={"type": "clarify"})
@@ -3777,7 +3807,7 @@ def _metric_as_last_calc(out: dict, message: str, df, memory: dict) -> None:
         return
     a = ok[0].get("args") or {}
     fn, col, group = _METRIC_FN.get(str(a.get("aggregation"))), a.get("column"), a.get("group_by")
-    if not fn or a.get("filters") or not isinstance(col, str) or not col.isidentifier() or col not in df.columns or \
+    if not fn or a.get("filters") or a.get("per") or not isinstance(col, str) or not col.isidentifier() or col not in df.columns or \
             (group is not None and (not isinstance(group, str) or not group.isidentifier() or group not in df.columns)):
         return
     spec = {"type": "calc", "derive": {}, "exclude": [], "group_by": group,

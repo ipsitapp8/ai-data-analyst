@@ -2,11 +2,14 @@
 scenarios, never forecasts."""
 from __future__ import annotations
 
+import json
+import math
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from api_client import (ApiError, edit_scenario, evaluate_scenarios, list_custom_models,
+from api_client import (ApiError, dataset_predict, dataset_what_if, edit_scenario, evaluate_scenarios, list_custom_models,
                         list_datasets, list_scenarios, save_scenario, scenario_baseline, scenario_models)
 from style.theme import esc, html, page_header, page_setup, plot, render_sidebar, require_active_team
 from what_if_ask import ask_box
@@ -48,6 +51,24 @@ page_intro("Test a change before you make it. For example: what happens to profi
 models = model_choices(catalog["models"], custom_models)
 explore_tab_, build_tab, segments_tab_, periods_tab, models_tab, saved_tab = st.tabs(["Explore any scenario", "Business scenario", "Segments", "Compare periods",
                                                                          f"Custom models ({len(custom_models)})", f"Saved scenarios ({len(saved)})"])
+
+
+def data_baseline_note(seed: dict | None, baseline: dict, inputs: dict) -> None:
+    """The scenario check covers arithmetic. Say what is known about a baseline taken from data while it is the one in use."""
+    if not seed:
+        return
+    absent = [inputs[k]["label"] for k, v in seed["inputs"].items() if v is None and k in inputs and not baseline.get(k)]
+    if absent:
+        st.warning(f"Not in the data and still 0: {', '.join(absent)}. Results that depend on them (profit, margin, "
+                   "break-even) leave them out until you enter values.")
+    if any(v is not None and not math.isclose(baseline.get(k) or 0.0, v, rel_tol=1e-9, abs_tol=1e-6)
+                       for k, v in seed["inputs"].items()):
+        return
+    ver = seed.get("verification") or {}
+    if ver.get("status") != "verified":
+        st.warning("These figures start from a baseline that is not confirmed by the recorded data. See the baseline check above.")
+    elif ver.get("caveats"):
+        st.info(f"The baseline reconciles with the recorded data, with {len(ver['caveats'])} caveat(s) listed under the baseline check.")
 
 
 def render_build():
@@ -94,7 +115,7 @@ def render_build():
                     st.error(str(e))
     seed = st.session_state.get(seed_key)
     if seed:
-        shown = {"dataset": lambda s: f"`{s['formula']}`", "formula": lambda s: f"`{s['formula']}` (your formula)",
+        shown = {"dataset": lambda s: f"`{s['formula']}`" + (f" ({s['note']})" if s.get("note") else ""), "formula": lambda s: f"`{s['formula']}` (your formula)",
                  "semantic_metric": lambda s: f"approved metric “{s['metric']}” v{s['metric_version']} `{s['formula']}`"}
         lines = [f"**{models[model_key]['inputs'][k]['label']}**: " + (shown[s["source"]](s) if s["source"] in shown else "not in the data — enter a value")
                  for k, s in seed["sources"].items()]
@@ -143,6 +164,7 @@ def render_build():
     table = pd.DataFrame({k: {model["outputs"][o]: v.get(o) for o in model["outputs"]} for k, v in names.items()})
     html(f'<div class="ds-section-title" style="margin-top:14px;">Scenario comparison — {esc(model["outputs"][primary])} is the headline</div>')
     st.dataframe(table.style.format("{:,.2f}", na_rep="—"), use_container_width=True)
+    data_baseline_note(seed, baseline, model["inputs"])
     fig = go.Figure(go.Bar(x=list(names), y=[v.get(primary) or 0 for v in names.values()]))
     fig.update_layout(title=f"{model['outputs'][primary]} by scenario (hypothetical)")
     plot(fig, height=280)
@@ -193,6 +215,11 @@ def render_build():
         dataset_id, source = editing["dataset_id"], editing["baseline_source"]
     else:
         dataset_id, source = None, None
+    if seed and source:
+        # Which approved metric versions the baseline was computed with, for the inputs still holding those values.
+        source = {**source, "taken_with": {
+            k: {"metric_id": s["metric_id"], "metric_version": s["metric_version"]} for k, s in seed["sources"].items()
+            if s.get("source") == "semantic_metric" and seed["inputs"].get(k) is not None and baseline.get(k) == float(seed["inputs"][k])}}
     record = {**payload, "dataset_id": dataset_id, **({"baseline_source": source} if dataset_id and source else {}),
               **({"simulation": simulation_options} if simulation_options else {})}
     if editing and editing["model"] == model_key:
@@ -200,7 +227,8 @@ def render_build():
         new_name = u1.text_input("Name", value=editing["name"], key="wi_edit_name", max_chars=120, label_visibility="collapsed")
         if u2.button("Update saved scenario", type="primary", key="wi_update", disabled=not new_name.strip()):
             try:
-                edit_scenario(editing["id"], {**record, "name": new_name.strip()})
+                edit_scenario(editing["id"], {**record, "name": new_name.strip(),
+                                              "keep_outdated_baseline": bool(st.session_state.get("wi_keep_outdated"))})
                 st.session_state.pop("wi_editing", None)
                 st.success("Updated. Earlier evidence for this scenario is kept.")
                 st.rerun()

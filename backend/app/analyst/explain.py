@@ -198,6 +198,14 @@ def render(tool: str, r: dict) -> str:
 
 
 def _metric(r):
+    text = _metric_text(r)
+    return f"{text}\n\n_{r['scale_note']}_" if r.get("scale_note") else text
+
+
+def _metric_text(r):
+    if r.get("per"):
+        from app.analyst import per_entity
+        return per_entity.render(r, f)
     agg = {"sum": "total", "avg": "average", "count_distinct": "number of distinct", "std": "standard deviation", "var": "variance"}.get(
         r["aggregation"], r["aggregation"])
     what = (f"number of distinct {r['column']} values" if r["aggregation"] == "count_distinct" and r.get("column")

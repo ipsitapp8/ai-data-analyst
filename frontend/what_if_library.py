@@ -15,6 +15,7 @@ from style.theme import badge, esc, html
 from what_if_evidence import evidence_list
 
 STATUS = {"current": ("Data is current", "verified"), "typed_inputs": ("Typed inputs", "neutral"), "stale": ("Newer data exists", "warn"),
+          "redefined": ("Definition changed", "warn"), "unverified": ("Definition not verifiable", "warn"),
           "changed": ("Data changed", "error"), "unavailable": ("Data unavailable", "error")}
 FORMATS = {"json": ("JSON (complete)", "application/json"), "csv": ("CSV (numbers)", "text/csv"), "md": ("Markdown (readable)", "text/markdown")}
 
@@ -43,6 +44,7 @@ def _open(s: dict, models: dict) -> None:
                                       "not_loaded": _not_loaded(req, models[s["model"]]), "spread_pct": req.get("spread_pct"),
                                       "sensitivity_pct": req.get("sensitivity_pct", 10.0)}
     st.session_state["wi_opened_notice"] = s["name"]
+    st.session_state.pop("wi_keep_outdated", None)             # keeping an old baseline is decided afresh for each scenario
     st.session_state["wi_spread"] = float(req.get("spread_pct") or 0.0)
     st.session_state["wi_sens"] = float(req.get("sensitivity_pct") or 10.0)
 
@@ -89,6 +91,12 @@ def editing_banner() -> dict | None:
         st.rerun()
     for r in (ctx.get("freshness") or {}).get("reasons", []):
         st.warning(r)
+    fresh = ctx.get("freshness") or {}
+    if fresh.get("baseline_outdated") or fresh.get("baseline_unverified"):
+        kind = "out-of-date" if fresh.get("baseline_outdated") else "unverified"
+        st.checkbox(f"Keep the {kind} baseline when updating", key="wi_keep_outdated",
+                    help="An update that keeps the old starting numbers is refused unless this is ticked. To bring them up to date, take the "
+                         "baseline from the data again.")
     if ctx["not_loaded"]:
         st.warning("The form could not load: " + "; ".join(ctx["not_loaded"]) + ". Updating will not keep these.")
     return ctx
@@ -111,8 +119,12 @@ def library_tab(models: dict, saved: list[dict]) -> None:
         if a.checkbox("Select", key=f"wi_pick_{s['id']}", label_visibility="collapsed"):
             chosen.append(s["id"])
         base = s.get("baseline_primary")
+        fresh = s.get("freshness") or {}
+        outdated = " (out of date)" if fresh.get("baseline_outdated") else \
+            " (not verifiable)" if fresh.get("baseline_unverified") else ""
         b.markdown(f"**{s['name']}** · {models.get(s['model'], {}).get('title', s['model'])}"
-                   + (f" · baseline {s.get('primary_output')}: {base:,.2f}" if base is not None else "") + f" · revision {s.get('revision', 1)}")
+                   + (f" · baseline {s.get('primary_output')}: {base:,.2f}{outdated}" if base is not None else "")
+                   + f" · revision {s.get('revision', 1)}")
         html(f'<div class="ds-row-meta" style="padding:0 0 4px 0;">{status_badge(s.get("freshness"))}</div>')
         for r in (s.get("freshness") or {}).get("reasons", []):
             html(f'<div class="ds-row-meta" style="padding:0 0 2px 0;">{esc(r)}</div>')
@@ -143,10 +155,10 @@ def _actions(s: dict, models: dict) -> None:
             st.rerun()
         except ApiError as e:
             st.error(str(e))
-    if (s.get("freshness") or {}).get("status") == "stale":
-        if st.button("Recalculate on the newest data (saves a new scenario)", key=f"wi_rebase_{sid}",
-                     help="Takes the baseline again from the newer version with the same mapping and period, applies the same changes, and saves the "
-                          "result as a new scenario. This one is left exactly as it is."):
+    if (s.get("freshness") or {}).get("status") in ("stale", "redefined", "unverified") and s.get("dataset_id") is not None:
+        if st.button("Recalculate on the current data and definitions (saves a new scenario)", key=f"wi_rebase_{sid}",
+                     help="Takes the baseline again from the newest data version and the approved definitions, with the same mapping and period, "
+                          "applies the same changes, and saves the result as a new scenario. This one is left exactly as it is."):
             try:
                 st.session_state["wi_rebased"] = rebase_scenario(sid)
                 st.rerun()
@@ -206,6 +218,8 @@ def _rebased(r: dict) -> None:
     moved = [(k, v["was"], v["now"]) for k, v in r["inputs"].items() if v["was"] != v["now"]]
     if moved:
         st.caption("Inputs that moved: " + " · ".join(f"{k} {a:,.2f} → {b:,.2f}" for k, a, b in moved))
+    if r.get("definition_note"):
+        st.warning(r["definition_note"])
     if r["kept_from_saved"]:
         st.caption("Kept from what you saved, because the data does not supply them: " + ", ".join(r["kept_from_saved"]))
     rows = [{"Saved as": x["name"], "Scenario": x["scenario"], "Result": x["value"], "Change": x["change"], "Change %": x["change_pct"]} for x in r["analysis"]["rows"]]

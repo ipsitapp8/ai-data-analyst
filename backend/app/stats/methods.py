@@ -20,6 +20,7 @@ LARGE_N = 50_000
 # A test-inversion interval needs every resample's group sums, which is rows x resamples of work.
 # Above this many observations it is not attempted and no interval is reported.
 INVERSION_MAX_N = 5_000
+BATCH_VALUES = 1_000_000          # observations held at once while resampling a large sample
 SHIFT_INTERVAL = "permutation test inversion (assumes the two groups have the same shape)"
 SYMMETRY_INTERVAL = "sign-flip test inversion (assumes the differences are symmetric about their centre)"
 
@@ -102,14 +103,26 @@ def _median_diff(x, y, axis=-1):
     return np.median(y, axis=axis) - np.median(x, axis=axis)
 
 
+def _batch(n: int) -> int:
+    """How many resamples to draw at once so that about BATCH_VALUES observations are in memory. Unbatched, SciPy holds
+    every resample together (resamples x rows, several gigabytes from a few thousand rows). The batch size does not
+    change the draws or the result."""
+    return max(1, BATCH_VALUES // n)
+
+
 def _bootstrap(data: tuple, statistic, level: float, seed: int, paired: bool = False) -> tuple[float, float, str] | None:
     n = sum(len(d) for d in data)
     rng = np.random.default_rng(seed)
-    for method in ("BCa", "percentile"):
+    # BCa also re-computes the statistic with each observation left out in turn: n arrays of n - 1 values at once,
+    # gigabytes beyond a few thousand rows. Its correction is negligible there, so large samples use percentiles, and
+    # resamples are drawn in batches that keep memory flat.
+    large = n > INVERSION_MAX_N
+    for method in ("percentile",) if large else ("BCa", "percentile"):
         try:
             with np.errstate(all="ignore"):
                 res = st.bootstrap(data, statistic, vectorized=True, paired=paired, confidence_level=level,
-                                   n_resamples=_resamples(n), method=method, rng=rng)
+                                   n_resamples=_resamples(n), method=method, rng=rng,
+                                   batch=_batch(n) if large else None)
         except Exception:  # noqa: BLE001 - degenerate resamples; try the simpler interval
             continue
         low, high = num(res.confidence_interval.low), num(res.confidence_interval.high)
@@ -294,7 +307,7 @@ def permutation_means(a: np.ndarray, b: np.ndarray, level: float, seed: int) -> 
     n = len(a) + len(b)
     # |t| with the upper tail: "at least as far from zero as observed" (see _as_extreme).
     r = st.permutation_test((a, b), abs_welch_statistic, vectorized=True, n_resamples=_resamples(n), alternative="greater",
-                            rng=np.random.default_rng(seed))
+                            batch=_batch(n), rng=np.random.default_rng(seed))
     exact = len(r.null_distribution) < _resamples(n)
     bounds = shift_interval(a, b, level, seed + 1)
     arrangements = math.comb(n, len(a))
@@ -414,7 +427,7 @@ def sign_flip(d: np.ndarray, level: float, seed: int) -> dict:
     likely to be positive as negative. Exact when there are few pairs."""
     n = len(d)
     r = st.permutation_test((d,), lambda x, axis=-1: np.mean(x, axis=axis), vectorized=True, permutation_type="samples",
-                            n_resamples=_resamples(n), alternative="two-sided", rng=np.random.default_rng(seed))
+                            n_resamples=_resamples(n), batch=_batch(n), alternative="two-sided", rng=np.random.default_rng(seed))
     bounds = symmetry_interval(d, level, seed + 1)
     out = {"estimate": float(d.mean()), "interval": None,
            "test": {"name": "paired sign-flip permutation test", "statistic_name": "mean difference",
@@ -652,6 +665,22 @@ def spearman(x: np.ndarray, y: np.ndarray, level: float) -> dict:
         z, half = math.atanh(rho), st.norm.ppf(0.5 + level / 2) * math.sqrt(1.06 / (n - 3))
         out["interval"] = {"low": math.tanh(z - half), "high": math.tanh(z + half), "level": level,
                            "method": "Fisher z interval with Fieller's variance for ranks (approximate)"}
+    return out
+
+
+def kendall(x: np.ndarray, y: np.ndarray, level: float) -> dict:
+    """Kendall's tau-b: the share of pairs of records that agree in order less the share that disagree, adjusted for ties.
+    Preferred to Spearman's rho when the values are few ordered levels with many ties."""
+    r = st.kendalltau(x, y, variant="b")
+    tau, n = float(r.statistic), len(x)
+    out = {"estimate": tau, "interval": None,
+           "test": {"name": "test of zero Kendall rank correlation (tau-b)", "statistic_name": "tau", "statistic": tau,
+                    "p_value": float(r.pvalue)}}
+    if n > 4 and abs(tau) < 1:
+        # on the Fisher z scale tau has variance about 0.437 / (n - 4) (Fieller, Hartley and Pearson 1957): approximate
+        z, half = math.atanh(tau), st.norm.ppf(0.5 + level / 2) * math.sqrt(0.437 / (n - 4))
+        out["interval"] = {"low": math.tanh(z - half), "high": math.tanh(z + half), "level": level,
+                           "method": "Fisher z interval with Fieller's variance for tau (approximate)"}
     return out
 
 
