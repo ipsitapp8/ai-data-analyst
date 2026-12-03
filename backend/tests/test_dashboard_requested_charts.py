@@ -244,10 +244,20 @@ def test_a_ranking_uses_the_requested_metric_or_asks_for_one(tmp_path):
 
 
 # 6, 7 -- follow-ups change only what they name; KPIs, narrative and the other charts stay as they were
-def test_follow_ups_add_change_and_remove_one_chart_and_keep_the_rest(client, providers, tmp_path):
+# An ordinary follow-up is answered by the chat path (app/chat.py): its answer and the independent check are scripted,
+# and the local analyst model is ruled out, so the test runs the same way with or without a model server on the machine.
+CHAT = {"submit_answer": {"answer": "This dashboard shows the average company rating by employee size and by company age.",
+                          "sources": ["Charts"], "needs_new_analysis": False, "suggested_question": ""},
+        "submit_check": {"supported": True, "unsupported_claims": []}}
+
+
+def test_follow_ups_add_change_and_remove_one_chart_and_keep_the_rest(client, providers, tmp_path, monkeypatch):
+    from app import chat
+    monkeypatch.setattr(chat, "_local_url", lambda: None)
     raw = companies()
     ws = workspace(client, raw, "companies.csv")
     run = _run(client, ws, providers, "model", "Dashboard: employee size vs average rating, and company age vs rating")
+    providers(Gemini(daily_quota, {**PIPELINE, **CHAT}), Llama(llama_429, {**PIPELINE, **CHAT}))
     qid, df = run.ids["question_id"], frame(raw, tmp_path)
     before = run.dashboard
     assert [c["request_id"] for c in before["charts"]] == ["r1", "r2"]
@@ -273,7 +283,9 @@ def test_follow_ups_add_change_and_remove_one_chart_and_keep_the_rest(client, pr
     assert changed["kind"] == "line" and changed["plotly_json"]["data"][0]["type"] == "scatter"
     assert changed["element_id"] == before["charts"][0]["element_id"]
     assert _xy(changed) == pytest.approx(df.groupby("Employee_Size")["Company_Rating"].mean().to_dict())
-    assert dash["charts"][1:] == say("What is this?")[1]["charts"][1:]       # an ordinary question changes nothing
+    reply, unchanged = say("What is this?")                                # an ordinary question changes nothing
+    assert not reply.get("dashboard_changed") and reply["answer"] == CHAT["submit_answer"]["answer"]
+    assert unchanged["charts"] == dash["charts"]
 
     reply, dash = say("Remove the company age chart")
     assert reply["dashboard_changed"] and "Removed" in reply["answer"]
