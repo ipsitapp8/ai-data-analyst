@@ -29,3 +29,6 @@ html body @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::before { content: "" !i
 @media (prefers-reduced-motion: reduce) {
   html body @P::before, html body @P :is([class*="st-key-card"], [class*="st-key-flat"], [data-testid="stAlert"], [data-testid="stExpander"])::before, html body @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::before { animation: none !important; }
 }
+
+/* Home draws its own scene: no spotlight rectangle there (this out-ranks the page rule above) */
+html body .stApp.stApp.stApp:has(.hm-scope)::before { display: none !important; }

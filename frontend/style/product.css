@@ -208,3 +208,18 @@ html body @P .stMain button[kind="primary"]:disabled * { color: #7A7A82 !importa
 /* page and surfaces: true black */
 html, html body { background: #000000 !important; }
 html body @P, html body @P [data-testid="stAppViewContainer"], html body @P .stMain { background: #000000 !important; }
+
+/* list rows (Dashboards, Reports, Audit trail): the row's action button sits on the card's right edge */
+html body @P .stMain [class*="st-key-flat"] [data-testid="stHorizontalBlock"] { align-items: center !important; }
+html body @P .stMain [class*="st-key-flat"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child { display: flex !important; justify-content: flex-end !important; padding-right: 18px !important; }
+
+/* radios, checkboxes and toggles: white when on, no violet */
+html body @P .stMain [data-baseweb="radio"] > div:first-child { background: transparent !important; border: 1.5px solid rgba(255,255,255,.4) !important; box-shadow: none !important; }
+html body @P .stMain [data-baseweb="radio"]:has(input:checked) > div:first-child { border-color: #FFFFFF !important; background: #FFFFFF !important; }
+html body @P .stMain [data-baseweb="radio"]:has(input:checked) > div:first-child > div { background: #000000 !important; }
+html body @P .stMain [data-baseweb="checkbox"] > span:first-child { border-color: rgba(255,255,255,.4) !important; background: transparent !important; }
+html body @P .stMain [data-baseweb="checkbox"]:has(input:checked) > span:first-child { background: #FFFFFF !important; border-color: #FFFFFF !important; }
+html body @P .stMain [data-baseweb="checkbox"]:has(input:checked) > span:first-child svg, html body @P .stMain [data-baseweb="checkbox"]:has(input:checked) > span:first-child * { color: #000000 !important; stroke: #000000 !important; fill: #000000 !important; }
+
+/* neutral badges (Manual, Rejected ...): grey on black, not violet */
+html body @P .ds-badge-neutral, html body @P .ds-badge-running { background: rgba(255,255,255,.06) !important; border: 1px solid rgba(255,255,255,.14) !important; color: #C3C3CB !important; }
