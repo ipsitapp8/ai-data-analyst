@@ -505,7 +505,7 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
 # The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
-DASHBOARD_PRO_COLORWAY = ["#F5F5F7", "#7A82F0", "#A1A1AA", "#4CC9F0", "#F4B942", "#EF6F6C"]
+DASHBOARD_PRO_COLORWAY = ["#FFB020", "#54A8FF", "#F5F5F7", "#A1A1AA", "#EF6F6C", "#5FD0A0"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",
