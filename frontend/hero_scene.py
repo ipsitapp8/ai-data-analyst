@@ -18,8 +18,8 @@ canvas{display:block;width:100%;height:100%}
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TAU = Math.PI * 2, T = 18, GOLD = Math.PI * (3 - Math.sqrt(5));
-const PAL = [[168, 85, 247], [255, 196, 108], [255, 122, 184]];   // violet, amber, pink
-const DIM = [122, 112, 196];
+const PAL = [[60, 150, 255], [255, 214, 110], [255, 176, 32]];   // electric blue (underside), pale gold (top), amber gold (middle): gold with its complement
+const DIM = [178, 142, 78];
 let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, R = 0, N = 0, P = [], sprites = [], dimSprite;
 let mx = .5, my = .5, tmx = .5, tmy = .5, mouseIn = false;
 
@@ -37,7 +37,7 @@ function sprite(rgb) {
   gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
   g.fillStyle = gr; g.fillRect(0, 0, s, s); return c;
 }
-sprites = PAL.map(sprite); dimSprite = sprite(DIM);
+sprites = PAL.map(sprite); dimSprite = sprite(DIM); const sparkSprite = sprite([255, 250, 238]);
 
 function build() {
   N = Math.round(clamp(W * H / 380, 1400, 3200));
@@ -122,10 +122,10 @@ function caption(t) {
   ctx.globalCompositeOperation = 'source-over'; ctx.textBaseline = 'alphabetic';
   for (const [h, s, a] of items) {
     if (a < .01) continue;
-    ctx.globalAlpha = a; ctx.fillStyle = '#f3b24f'; ctx.font = '500 11px "JetBrains Mono",ui-monospace,Consolas,monospace';
+    ctx.globalAlpha = a; ctx.fillStyle = '#FFC24D'; ctx.font = '500 11px "Geist Mono",ui-monospace,Consolas,monospace';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '2px'; ctx.fillText(h, sx + 24, sy + 34);
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
-    ctx.fillStyle = 'rgba(242,239,231,.7)'; ctx.font = 'italic 400 14px Georgia,"Times New Roman",serif'; ctx.fillText(s, sx + 24, sy + 54);
+    ctx.fillStyle = 'rgba(244,245,250,.7)'; ctx.font = '400 13.5px Inter,system-ui,sans-serif'; ctx.fillText(s, sx + 24, sy + 54);
   }
   ctx.globalAlpha = 1;
 }
@@ -161,16 +161,16 @@ function draw(t, dt) {
   // core glow under the sphere
   if (sw > .01) {
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.5);
-    g.addColorStop(0, `rgba(170,120,255,${.22 * sw})`); g.addColorStop(.45, `rgba(110,60,210,${.12 * sw})`); g.addColorStop(1, 'rgba(60,30,140,0)');
+    g.addColorStop(0, `rgba(255,176,32,${.20 * sw})`); g.addColorStop(.45, `rgba(224,128,24,${.12 * sw})`); g.addColorStop(1, 'rgba(70,36,6,0)');
     ctx.fillStyle = g; ctx.fillRect(cx - R * 1.6, cy - R * 1.6, R * 3.2, R * 3.2);
   }
   // scan wave
   const waveOn = t > 4 && t < 8.6 && jk < .3, waveR = ss(4, 8.2, t) * Math.hypot(W, H) * .62;
   if (waveOn) {
     ctx.beginPath(); ctx.arc(cx, cy, waveR, 0, TAU);
-    stroke(`rgba(214,190,255,${.16 * (1 - ss(7.6, 8.6, t))})`, 1.2);
+    stroke(`rgba(120,190,255,${.20 * (1 - ss(7.6, 8.6, t))})`, 1.2);
     ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, waveR - 7), 0, TAU);
-    stroke(`rgba(168,85,247,${.05 * (1 - ss(7.6, 8.6, t))})`, 5);
+    stroke(`rgba(224,128,24,${.07 * (1 - ss(7.6, 8.6, t))})`, 5);
   }
 
   // particles
@@ -197,10 +197,11 @@ function draw(t, dt) {
     if (df > 0) { const depth = .5 + .5 * rz; a = a * (1 - df) + (.2 + .6 * depth) * df; size *= (1 - df) + (.65 + .7 * depth) * df; }
     if (waveOn) { const dd = Math.abs(Math.hypot(p.x - cx, p.y - cy) - waveR); if (dd < 60) { const b = 1 - dd / 60; a += b * .6; size *= 1 + b * .9; } }
     // colour: dim while loose, group colour on rings, vertical gradient on the sphere
-    const spr = df > .5 ? sprites[p._y3 > .33 ? 1 : p._y3 < -.33 ? 0 : 2] : sprites[p.g];
+    const spr = df > .5 ? sprites[p._y3 > .5 ? 1 : p._y3 < -.05 ? 0 : 2] : sprites[p.g];
     const s = size * 2.6;
     if (col < .98) { ctx.globalAlpha = clamp(a * (1 - col)); ctx.drawImage(dimSprite, x - s / 2, y - s / 2, s, s); }
     if (col > .02) { ctx.globalAlpha = clamp(a * col); ctx.drawImage(spr, x - s / 2, y - s / 2, s, s); }
+    if (i % 17 === 0) { ctx.globalAlpha = clamp(.18 + .55 * Math.max(0, Math.sin(t * 2.6 + i * 1.7))); ctx.drawImage(sparkSprite, x - s * .95, y - s * .95, s * 1.9, s * 1.9); }   // a few white twinkles
   }
   ctx.globalAlpha = 1;
 
@@ -216,7 +217,7 @@ function draw(t, dt) {
         const yy = y3 * ca - z3 * sa, zz = y3 * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(206,176,255,${.1 * sw})`, .8);
+      stroke(`rgba(255,200,90,${.11 * sw})`, .8);
     }
     for (const lat of [-.6, -.2, .2, .6]) {
       ctx.beginPath(); const rr = Math.sqrt(1 - lat * lat);
@@ -225,12 +226,12 @@ function draw(t, dt) {
         const yy = lat * ca - z3 * sa, zz = lat * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(206,176,255,${.08 * sw})`, .8);
+      stroke(`rgba(255,200,90,${.09 * sw})`, .8);
     }
   }
   if (t > 13.6 && t < 16.8 && jk < .3) for (const off of [0, .5]) {
     const k = clamp((t - 13.6 - off) / 2.6); if (k <= 0 || k >= 1) continue;
-    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(225,205,255,${.34 * (1 - k)})`, 1.4);
+    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(130,196,255,${.34 * (1 - k)})`, 1.4);
   }
   caption(t);
 }

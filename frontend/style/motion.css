@@ -1,0 +1,34 @@
+/* ===== Inner pages: a soft spotlight and a gold beam travelling round the cards.
+   CSS only; Home and the landing page keep their own scenes. Reduced-motion users get a still version. ===== */
+
+/* A, part 1: a soft spotlight at the top of the page that breathes */
+html body @P [data-testid="stAppViewContainer"], html body @P .stMain { background: transparent !important; }
+html body @P::before { content: "" !important; display: block !important; position: fixed; left: 50%; top: -140px; width: 820px; height: 380px; transform: translateX(-50%); z-index: 0; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(255,255,255,.11), rgba(255,255,255,0)); animation: pr-breathe 7s ease-in-out infinite; }
+@keyframes pr-breathe { 50% { opacity: .5; } }
+html body .stApp:has(.hm-scope)::before { display: none !important; }
+html body @P .stMain, html body @P [data-testid="stMainBlockContainer"] { z-index: 1; }
+
+/* A, part 2: a thin gold light travels round the border of every card and notice */
+@property --pr-a { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes pr-beam { to { --pr-a: 360deg; } }
+html body @P :is([class*="st-key-card"], [class*="st-key-flat"], [class*="st-key-chartcard_"], .ds-card, [data-testid="stMetric"], [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stAlert"]) { position: relative; }
+html body @P :is([class*="st-key-card"], [class*="st-key-flat"], [class*="st-key-chartcard_"], .ds-card, [data-testid="stMetric"], [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stAlert"])::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none; opacity: .75;
+  background: conic-gradient(from var(--pr-a), rgba(255,176,32,0) 0 80%, rgba(255,176,32,.95) 90%, rgba(255,176,32,0) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask-composite: exclude;
+  animation: pr-beam 8s linear infinite;
+}
+/* cards pick up a little depth */
+html body @P :is([class*="st-key-card"], [class*="st-key-flat"], [class*="st-key-chartcard_"], .ds-card, [data-testid="stMetric"], [data-testid="stForm"]) { background: linear-gradient(180deg, #0F0F11 0%, #09090A 100%) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 18px 40px rgba(0,0,0,.35) !important; }
+html body @P [data-testid="stAlert"] { box-shadow: inset 3px 0 0 rgba(255,176,32,.75) !important; }
+html body @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow) { display: inline-flex !important; align-items: center; gap: 9px; }
+html body @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::before { content: "" !important; display: inline-block !important; width: 6px; height: 6px; border-radius: 50%; background: #FFB020; animation: pr-ping 2.4s ease-out infinite; }
+
+@keyframes pr-ping { 70% { box-shadow: 0 0 0 9px rgba(255,176,32,0); } 100% { box-shadow: 0 0 0 0 rgba(255,176,32,0); } }
+@media (prefers-reduced-motion: reduce) {
+  html body @P::before, html body @P :is([class*="st-key-card"], [class*="st-key-flat"], [data-testid="stAlert"], [data-testid="stExpander"])::before, html body @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::before { animation: none !important; }
+}
+
+/* Home draws its own scene: no spotlight rectangle there (this out-ranks the page rule above) */
+html body .stApp.stApp.stApp:has(.hm-scope)::before { display: none !important; }

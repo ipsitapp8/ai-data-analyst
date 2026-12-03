@@ -9,11 +9,13 @@ from __future__ import annotations
 import streamlit as st
 
 import chart_studio as cs
-from api_client import (ApiError, ask_question, chat_dashboard, compare_questions, create_scheduled, create_share,
+from report_builder import collect_and_build
+
+from api_client import (ApiError, ask_question, get_audit_trail, chat_dashboard, compare_questions, create_scheduled, create_share,
                         get_dashboard, get_evidence, get_manifest, get_status, list_questions, list_shares,
                         rerun_question, reset_chart_view, revoke_share, save_chart_view)
 from style.theme import (
-    DASHBOARD_COLORWAY,
+    DASHBOARD_PRO_COLORWAY,
     status_breakdown_lines,
     dashboard_chart,
     chart_card_css,
@@ -33,6 +35,22 @@ from style.theme import (
     render_verdict_banner,
     verdict_badge,
 )
+
+# A calm, business palette for the data (blue first), and slate text for the chart frame.
+PRO_COLORWAY = DASHBOARD_PRO_COLORWAY
+_SLATE = {"text": "#F4F5FA", "muted": "#939DB8", "grid": "rgba(255,255,255,0.07)", "line": "rgba(255,255,255,0.16)"}
+
+
+def _pro(fig):
+    """Slate text and gridlines on the dashboard's charts. Only the frame changes, never the data."""
+    fig.update_layout(font=dict(color=_SLATE["muted"]), legend=dict(font=dict(color=_SLATE["muted"])),
+                      hoverlabel=dict(bgcolor="#11121C", bordercolor=_SLATE["line"], font=dict(color=_SLATE["text"])))
+    axis = dict(gridcolor=_SLATE["grid"], zerolinecolor=_SLATE["line"], linecolor=_SLATE["line"], color=_SLATE["muted"],
+                tickfont=dict(color=_SLATE["muted"]), title_font=dict(color=_SLATE["muted"]))
+    fig.update_xaxes(**axis)
+    fig.update_yaxes(**axis)
+    return fig
+
 
 page_setup("Dashboards")
 inject_dashboard_theme()  # the mint / white-surface / orange look, this page only
@@ -114,18 +132,30 @@ if st.button("←  All dashboards", key="db_back"):
     st.rerun()
 
 verdict_state = dash.get("verdict_state")
-head_l, head_r = st.columns([2.3, 1.7], vertical_alignment="top")
-with head_l:
-    html(
-        f'<div class="ds-page-title">{esc(status.get("question_text", "Analysis"))}</div>'
-        f'<div class="dash-head-meta">'
-        f'<span class="ds-row-meta">Analysis #{qid}</span>'
-        f'{verdict_badge(verdict_state)}'
-        + (f'<span class="ds-row-meta">Data v{dash["dataset_version"]}</span>' if dash.get("dataset_version") else "")
-        + "</div>"
-    )
-# the three actions sit in one row beside the title (and wrap under it when there is no room)
-with head_r, st.container(key="dash_actions", horizontal=True, horizontal_alignment="right"):
+html(
+    f'<div class="ds-page-title">{esc(status.get("question_text", "Analysis"))}</div>'
+    f'<div class="dash-head-meta">'
+    f'<span class="ds-row-meta">Analysis #{qid}</span>'
+    f'{verdict_badge(verdict_state)}'
+    + (f'<span class="ds-row-meta">Data v{dash["dataset_version"]}</span>' if dash.get("dataset_version") else "")
+    + "</div>"
+)
+# the actions sit in one toolbar row under the title
+with st.container(key="dash_actions", horizontal=True, horizontal_alignment="left"):
+    _rk = f"dash_report_{qid}"
+    if _rk in st.session_state:
+        st.download_button("Download report", st.session_state[_rk], file_name=f"audit_report_{qid}.html",
+                           mime="text/html", key="db_report_dl", use_container_width=True)
+    elif st.button("Audit report", key="db_report", use_container_width=True,
+                   help="A professional report: summary, key numbers, charts, how each figure was verified, method and audit trail."):
+        _q = next((q for q in questions if q["id"] == qid), {"id": qid, "text": status.get("question_text", "Analysis")})
+        try:
+            with st.spinner("Building the audit report…"):
+                st.session_state[_rk] = collect_and_build(_q, get_dashboard=get_dashboard, get_evidence=get_evidence,
+                                                          get_manifest=get_manifest, get_audit_trail=get_audit_trail)
+            st.rerun()
+        except ApiError as e:
+            st.error(f"Could not build the report: {e}")
     if st.button("Audit Trail  →", key="db_audit", use_container_width=True):
         st.switch_page("pages/6_Audit_Trail.py")
     with st.popover("Share", use_container_width=True):
@@ -178,80 +208,6 @@ with head_r, st.container(key="dash_actions", horizontal=True, horizontal_alignm
 render_verdict_banner(dash)
 
 dashboard_id = dash["id"]
-
-# ------------------------------------------- evidence + reproducibility --
-_ev = dash.get("evidence_summary") or {}
-with st.expander(
-    f"Evidence and reproducibility — {_ev.get('verified', 0)} of {_ev.get('claims', 0)} claims fully verified"
-    if _ev.get("claims") else "Evidence and reproducibility"
-):
-    # each kind of claim on its own: figures, charts, narrative, and whether the plan was completed
-    for _line in status_breakdown_lines(dash):
-        html(f'<div class="ds-row-meta">{esc(_line)}</div>')
-    ev_tab, repro_tab, compare_tab = st.tabs(["Evidence", "Run record", "Rerun and compare"])
-    with ev_tab:
-        try:
-            evidence = get_evidence(qid)
-        except ApiError as e:
-            evidence = {"records": []}
-            st.caption(f"Evidence unavailable: {e}")
-        if not evidence["records"]:
-            html('<div class="ds-row-meta">This dashboard was created before evidence records existed.</div>')
-        for rec in evidence["records"]:
-            with st.container(key=f"ev_{rec['claim_id']}"):
-                html(f'<div style="display:flex;gap:10px;align-items:center;margin-top:10px;">'
-                     f'{evidence_badge(rec["status"])}<span class="ds-row-title">{esc(rec["claim_text"][:110])}</span></div>')
-                with st.popover("Checks", use_container_width=False):
-                    render_evidence(rec)
-    with repro_tab:
-        try:
-            man = get_manifest(qid)
-        except ApiError as e:
-            man = None
-            st.caption(f"Run record unavailable: {e}")
-        if man:
-            ds_info, ver = man["dataset"], man["versions"]
-            html('<div class="ds-row-meta" style="line-height:1.9;">'
-                 f'<b>Dataset:</b> {esc(str(ds_info.get("filename")))} · version {esc(str(ds_info.get("version_number")))} '
-                 f'· sha256 {esc((ds_info.get("content_sha256") or "not recorded")[:16])}…<br>'
-                 f'<b>Route:</b> {esc(str(man["question"].get("route")))} &nbsp;·&nbsp; '
-                 f'<b>Application:</b> {esc(str(ver.get("app")))} ({esc(ver.get("git_sha") or "no git sha")}) &nbsp;·&nbsp; '
-                 f'<b>Prompts:</b> {esc(str(ver.get("prompts")))}<br>'
-                 f'<b>Models:</b> {esc(", ".join(man.get("models") or {}) or "none (deterministic)")}<br>'
-                 f'<b>Environment:</b> Python {esc(man["environment"].get("python", ""))}, pandas '
-                 f'{esc(man["environment"].get("pandas", ""))}, sandbox {esc(man["environment"].get("sandbox_backend", ""))}<br>'
-                 f'<b>Scripts run:</b> {len(man.get("executions") or [])} &nbsp;·&nbsp; '
-                 f'<b>Recorded:</b> {esc(str(man.get("recorded_at") or "reconstructed from history"))}</div>')
-            st.caption(man.get("reproducibility_note", ""))
-            st.download_button("Download run record (JSON)", __import__("json").dumps(man, indent=2, default=str),
-                               file_name=f"run_{qid}.json", mime="application/json", key="dl_manifest")
-    with compare_tab:
-        html('<div class="ds-row-meta">Run the same question again on exactly the same data version, or compare '
-             "this run with another to see whether a difference comes from the data or from the execution.</div>")
-        if st.button("Rerun on the same data version", key="rerun_same"):
-            try:
-                new = rerun_question(qid)
-                st.session_state["active_question_id"] = new["question_id"]
-                st.switch_page("pages/3_Analyses.py")
-            except ApiError as e:
-                st.error(str(e))
-        others = [q for q in questions if q["id"] != qid and q.get("has_dashboard")]
-        if others:
-            pick = st.selectbox("Compare with", others, format_func=lambda q: f"#{q['id']} · {q['text'][:70]} · {q['age']}",
-                                key="cmp_pick")
-            if st.button("Compare", key="cmp_go"):
-                try:
-                    cmp = compare_questions(pick["id"], qid)
-                    changed = [k for k, v in cmp["changed"].items() if v] or ["nothing"]
-                    st.markdown(f"**{cmp['explanation']}**")
-                    html(f'<div class="ds-row-meta">Recorded inputs that differ: {esc(", ".join(changed))}</div>')
-                    if cmp["kpi_changes"]:
-                        st.dataframe([{"KPI": c["label"], f"Run #{pick['id']}": c["a"], f"Run #{qid}": c["b"],
-                                       "Change %": None if c["pct"] is None else round(c["pct"], 2)}
-                                      for c in cmp["kpi_changes"]], use_container_width=True, hide_index=True)
-                    st.caption(cmp["note"])
-                except ApiError as e:
-                    st.error(str(e))
 
 kpis = dash.get("kpis", [])
 if kpis:
@@ -443,104 +399,6 @@ if entries:
         st.session_state[target_key] = keys[0]
     by_key = {e["key"]: e for e in entries}
 
-    with st.container(key="card_studio"):
-        head_l, head_b1, head_b2 = st.columns([4, 1.1, 1.1], vertical_alignment="center")
-        with head_l:
-            html('<div class="ds-section-title">Chart Studio</div>'
-                 '<div class="ds-row-meta" style="margin-top:3px;">Pick a chart, swap it for any of '
-                 f'{len(cs.CHART_TYPES)} chart types and restyle it. The verified numbers never change; '
-                 'the look is saved for your team.</div>')
-        target = by_key[st.session_state[target_key]]
-        ck, w = target["key"], _widget_prefix(target["key"])
-        view = target["view"]
-        with head_b1:
-            if st.button("🔍  Code & data", key="cs_inspect", use_container_width=True,
-                         disabled=not target["chart"].get("element_id")):
-                open_inspect(dashboard_id, target["chart"]["element_id"], _studio_info(target))
-                st.rerun()
-        with head_b2:
-            st.button("↺  Reset chart", key="cs_reset", use_container_width=True,
-                      on_click=_on_reset, args=(ck,),
-                      disabled=view["chart_type"] is None and view["style"] == cs.DEFAULT_STYLE)
-
-        if st.session_state.get("cs_error"):
-            st.error(st.session_state.pop("cs_error"))
-
-        html("<div style='height:8px'></div>")
-        current = view["chart_type"] or target["detected"]
-        no_data = target["data"] is None or target["data"].df.empty
-        pick_l, pick_f, pick_t = st.columns([2, 1.3, 1.7], gap="medium", vertical_alignment="bottom")
-        with pick_l:
-            html('<div class="ds-studio-label">Chart</div>')
-            st.selectbox("Chart", keys, key=target_key, label_visibility="collapsed",
-                         format_func=lambda k: by_key[k]["chart"]["title"])
-        with pick_f:
-            html(f'<div class="ds-studio-label">Chart type · {len(cs.CHART_TYPES)} options</div>')
-            st.session_state.setdefault(
-                w + "group", cs.CHART_TYPES[current]["group"] if current else cs.GROUPS[0])
-            group = st.selectbox("Chart family", cs.GROUPS, key=w + "group", label_visibility="collapsed")
-        in_group = cs.types_in_group(group)
-        with pick_t:
-            html('<div class="ds-studio-label">Type</div>')
-            pills_key = f"{w}type_{group}"
-            if not no_data:
-                # keep the dropdown in sync with the chart as shown (the pick itself was
-                # already saved by _on_type_pick before this run started)
-                st.session_state[pills_key] = current if current in in_group else None
-            st.selectbox("Chart type", in_group, key=pills_key, label_visibility="collapsed",
-                         index=None, placeholder="Choose a type", disabled=no_data,
-                         format_func=lambda t: cs.CHART_TYPES[t]["label"],
-                         on_change=_on_type_pick, args=(ck, pills_key))
-
-        if no_data:
-            html('<div class="ds-row-meta">This chart has no plotted values that can be re-charted.</div>')
-        else:
-            original = cs.CHART_TYPES[target["detected"]]["label"] if target["detected"] else target["data"].source_type
-            showing = cs.CHART_TYPES[current]["label"] if view["chart_type"] else f"{original} (as generated)"
-            html(f'<div class="ds-row-meta" style="margin:2px 0 10px 0;">Showing: <b>{esc(showing)}</b>'
-                 f' · originally {esc(original)}</div>')
-
-            style = view["style"]
-            for field, suffix in _STYLE_FIELDS:
-                st.session_state.setdefault(w + suffix, style[field])
-            s1, s2, s3, s4, s5 = st.columns([1.35, 0.75, 1.3, 1.3, 1.0], gap="small",
-                                            vertical_alignment="bottom")
-            with s1:
-                html('<div class="ds-studio-label">Palette</div>')
-                st.selectbox("Palette", cs.PALETTE_NAMES, key=w + "palette", label_visibility="collapsed",
-                             on_change=_on_style_change, args=(ck,))
-            with s2:
-                html('<div class="ds-studio-label">Color</div>')
-                st.color_picker("Color", key=w + "color", label_visibility="collapsed",
-                                on_change=_on_style_change, args=(ck, "color"))
-            with s3:
-                html('<div class="ds-studio-label">Effect</div>')
-                st.selectbox("Effect", list(cs.EFFECTS), key=w + "effect",
-                             format_func=cs.EFFECTS.get, label_visibility="collapsed",
-                             on_change=_on_style_change, args=(ck,))
-            with s4:
-                html('<div class="ds-studio-label">Animation</div>')
-                st.selectbox("Animation", list(cs.ANIMATIONS), key=w + "anim", format_func=cs.ANIMATIONS.get,
-                             label_visibility="collapsed", on_change=_on_style_change, args=(ck,))
-            with s5:
-                with st.popover("Fine-tune", use_container_width=True):
-                    st.slider("Opacity", 0.2, 1.0, step=0.05, key=w + "opacity",
-                              on_change=_on_style_change, args=(ck,))
-                    st.slider("Bar corner radius", 0, 20, key=w + "radius",
-                              on_change=_on_style_change, args=(ck,))
-                    st.slider("Line width", 0.5, 8.0, step=0.5, key=w + "lw",
-                              on_change=_on_style_change, args=(ck,))
-                    st.slider("Marker size", 2, 24, key=w + "ms",
-                              on_change=_on_style_change, args=(ck,))
-                    st.selectbox("Sort values", list(cs.SORTS), key=w + "sort", format_func=cs.SORTS.get,
-                                 on_change=_on_style_change, args=(ck,))
-                    st.toggle("Data labels", key=w + "labels", on_change=_on_style_change, args=(ck,))
-                    st.toggle("Legend", key=w + "legend", on_change=_on_style_change, args=(ck,))
-            if target["error"]:
-                st.warning(target["error"])
-            elif view["style"] != cs.DEFAULT_STYLE and not target["build"]:
-                html('<div class="ds-row-meta" style="margin-top:8px;">This chart\'s original type can\'t be '
-                     'restyled directly; pick a chart type above to apply the style.</div>')
 
 if entries:
     selected_key = st.session_state.get(f"cs_target_{dashboard_id}")
@@ -560,7 +418,7 @@ if entries:
             with col:
                 element_id = chart.get("element_id")
                 with st.container(key=_card_key(entry)):
-                    t_l, t_r = st.columns([4, 1.6], vertical_alignment="center")
+                    t_l = st.container()
                     with t_l:
                         if chart.get("flagged") and element_id:
                             f_l, f_r = st.columns([5, 1])
@@ -572,10 +430,6 @@ if entries:
                                     st.rerun()
                         else:
                             html(f'<div class="ds-section-title">{esc(chart["title"])}</div>')
-                    with t_r:
-                        with st.container(key=f"cs_edit_{entry['key']}"):
-                            st.button("✎ Customize", key=f"cs_edit_btn_{entry['key']}",
-                                      on_click=_on_customize, args=(entry["key"],))
                     if chart.get("table") and not entry["build"]:
                         _records_table(chart)
                         for note in chart.get("notes") or []:
@@ -587,13 +441,13 @@ if entries:
                             fig = entry["build"].fig
                             event = plot(fig, height=300, showlegend=entry["view"]["style"]["legend"],
                                          on_select_key=f"chart_{element_id}" if element_id else None,
-                                         restyle_traces=False, colorway=DASHBOARD_COLORWAY,
-                                         finish=lambda f: dashboard_chart(f, own_traces=True))
+                                         restyle_traces=False, colorway=PRO_COLORWAY,
+                                         finish=lambda f: _pro(dashboard_chart(f, own_traces=True)))
                         else:
                             fig = figure_from_json(chart["plotly_json"])
                             event = plot(fig, height=300, showlegend=True,
                                          on_select_key=f"chart_{element_id}" if element_id else None,
-                                         colorway=DASHBOARD_COLORWAY, finish=dashboard_chart)
+                                         colorway=PRO_COLORWAY, finish=lambda f: _pro(dashboard_chart(f)))
                         if element_id and event and event.selection and event.selection.get("points"):
                             open_inspect(dashboard_id, element_id, _studio_info(entry))
                             st.rerun()
@@ -603,6 +457,108 @@ if entries:
                         st.caption(note)
 
 render_inspect_dialog_if_open()
+
+if entries:
+    with st.expander("Customize charts (optional)", expanded=False):
+        with st.container(key="card_studio"):
+            head_l, head_b1, head_b2 = st.columns([4, 1.1, 1.1], vertical_alignment="center")
+            with head_l:
+                html('<div class="ds-section-title">Chart Studio</div>'
+                     '<div class="ds-row-meta" style="margin-top:3px;">Pick a chart, swap it for any of '
+                     f'{len(cs.CHART_TYPES)} chart types and restyle it. The verified numbers never change; '
+                     'the look is saved for your team.</div>')
+            target = by_key[st.session_state[target_key]]
+            ck, w = target["key"], _widget_prefix(target["key"])
+            view = target["view"]
+            with head_b1:
+                if st.button("🔍  Code & data", key="cs_inspect", use_container_width=True,
+                             disabled=not target["chart"].get("element_id")):
+                    open_inspect(dashboard_id, target["chart"]["element_id"], _studio_info(target))
+                    st.rerun()
+            with head_b2:
+                st.button("↺  Reset chart", key="cs_reset", use_container_width=True,
+                          on_click=_on_reset, args=(ck,),
+                          disabled=view["chart_type"] is None and view["style"] == cs.DEFAULT_STYLE)
+
+            if st.session_state.get("cs_error"):
+                st.error(st.session_state.pop("cs_error"))
+
+            html("<div style='height:8px'></div>")
+            current = view["chart_type"] or target["detected"]
+            no_data = target["data"] is None or target["data"].df.empty
+            pick_l, pick_f, pick_t = st.columns([2, 1.3, 1.7], gap="medium", vertical_alignment="bottom")
+            with pick_l:
+                html('<div class="ds-studio-label">Chart</div>')
+                st.selectbox("Chart", keys, key=target_key, label_visibility="collapsed",
+                             format_func=lambda k: by_key[k]["chart"]["title"])
+            with pick_f:
+                html(f'<div class="ds-studio-label">Chart type · {len(cs.CHART_TYPES)} options</div>')
+                st.session_state.setdefault(
+                    w + "group", cs.CHART_TYPES[current]["group"] if current else cs.GROUPS[0])
+                group = st.selectbox("Chart family", cs.GROUPS, key=w + "group", label_visibility="collapsed")
+            in_group = cs.types_in_group(group)
+            with pick_t:
+                html('<div class="ds-studio-label">Type</div>')
+                pills_key = f"{w}type_{group}"
+                if not no_data:
+                    # keep the dropdown in sync with the chart as shown (the pick itself was
+                    # already saved by _on_type_pick before this run started)
+                    st.session_state[pills_key] = current if current in in_group else None
+                st.selectbox("Chart type", in_group, key=pills_key, label_visibility="collapsed",
+                             index=None, placeholder="Choose a type", disabled=no_data,
+                             format_func=lambda t: cs.CHART_TYPES[t]["label"],
+                             on_change=_on_type_pick, args=(ck, pills_key))
+
+            if no_data:
+                html('<div class="ds-row-meta">This chart has no plotted values that can be re-charted.</div>')
+            else:
+                original = cs.CHART_TYPES[target["detected"]]["label"] if target["detected"] else target["data"].source_type
+                showing = cs.CHART_TYPES[current]["label"] if view["chart_type"] else f"{original} (as generated)"
+                html(f'<div class="ds-row-meta" style="margin:2px 0 10px 0;">Showing: <b>{esc(showing)}</b>'
+                     f' · originally {esc(original)}</div>')
+
+                style = view["style"]
+                for field, suffix in _STYLE_FIELDS:
+                    st.session_state.setdefault(w + suffix, style[field])
+                s1, s2, s3, s4, s5 = st.columns([1.35, 0.75, 1.3, 1.3, 1.0], gap="small",
+                                                vertical_alignment="bottom")
+                with s1:
+                    html('<div class="ds-studio-label">Palette</div>')
+                    st.selectbox("Palette", cs.PALETTE_NAMES, key=w + "palette", label_visibility="collapsed",
+                                 on_change=_on_style_change, args=(ck,))
+                with s2:
+                    html('<div class="ds-studio-label">Color</div>')
+                    st.color_picker("Color", key=w + "color", label_visibility="collapsed",
+                                    on_change=_on_style_change, args=(ck, "color"))
+                with s3:
+                    html('<div class="ds-studio-label">Effect</div>')
+                    st.selectbox("Effect", list(cs.EFFECTS), key=w + "effect",
+                                 format_func=cs.EFFECTS.get, label_visibility="collapsed",
+                                 on_change=_on_style_change, args=(ck,))
+                with s4:
+                    html('<div class="ds-studio-label">Animation</div>')
+                    st.selectbox("Animation", list(cs.ANIMATIONS), key=w + "anim", format_func=cs.ANIMATIONS.get,
+                                 label_visibility="collapsed", on_change=_on_style_change, args=(ck,))
+                with s5:
+                    with st.popover("Fine-tune", use_container_width=True):
+                        st.slider("Opacity", 0.2, 1.0, step=0.05, key=w + "opacity",
+                                  on_change=_on_style_change, args=(ck,))
+                        st.slider("Bar corner radius", 0, 20, key=w + "radius",
+                                  on_change=_on_style_change, args=(ck,))
+                        st.slider("Line width", 0.5, 8.0, step=0.5, key=w + "lw",
+                                  on_change=_on_style_change, args=(ck,))
+                        st.slider("Marker size", 2, 24, key=w + "ms",
+                                  on_change=_on_style_change, args=(ck,))
+                        st.selectbox("Sort values", list(cs.SORTS), key=w + "sort", format_func=cs.SORTS.get,
+                                     on_change=_on_style_change, args=(ck,))
+                        st.toggle("Data labels", key=w + "labels", on_change=_on_style_change, args=(ck,))
+                        st.toggle("Legend", key=w + "legend", on_change=_on_style_change, args=(ck,))
+                if target["error"]:
+                    st.warning(target["error"])
+                elif view["style"] != cs.DEFAULT_STYLE and not target["build"]:
+                    html('<div class="ds-row-meta" style="margin-top:8px;">This chart\'s original type can\'t be '
+                         'restyled directly; pick a chart type above to apply the style.</div>')
+
 
 def _narrative_card() -> None:
     with st.container(key="card_narr"):
@@ -643,6 +599,81 @@ if _summary:
         for col, card in zip(st.columns([2, 1] if len(_summary) == 2 else 1, gap="medium"), _summary):
             with col:
                 card()
+
+
+# ------------------------------------------- evidence + reproducibility (after the findings) --
+_ev = dash.get("evidence_summary") or {}
+with st.expander(
+    f"Evidence and reproducibility — {_ev.get('verified', 0)} of {_ev.get('claims', 0)} claims fully verified"
+    if _ev.get("claims") else "Evidence and reproducibility"
+):
+    # each kind of claim on its own: figures, charts, narrative, and whether the plan was completed
+    for _line in status_breakdown_lines(dash):
+        html(f'<div class="ds-row-meta">{esc(_line)}</div>')
+    ev_tab, repro_tab, compare_tab = st.tabs(["Evidence", "Run record", "Rerun and compare"])
+    with ev_tab:
+        try:
+            evidence = get_evidence(qid)
+        except ApiError as e:
+            evidence = {"records": []}
+            st.caption(f"Evidence unavailable: {e}")
+        if not evidence["records"]:
+            html('<div class="ds-row-meta">This dashboard was created before evidence records existed.</div>')
+        for rec in evidence["records"]:
+            with st.container(key=f"ev_{rec['claim_id']}"):
+                html(f'<div style="display:flex;gap:10px;align-items:center;margin-top:10px;">'
+                     f'{evidence_badge(rec["status"])}<span class="ds-row-title">{esc(rec["claim_text"][:110])}</span></div>')
+                with st.popover("Checks", use_container_width=False):
+                    render_evidence(rec)
+    with repro_tab:
+        try:
+            man = get_manifest(qid)
+        except ApiError as e:
+            man = None
+            st.caption(f"Run record unavailable: {e}")
+        if man:
+            ds_info, ver = man["dataset"], man["versions"]
+            html('<div class="ds-row-meta" style="line-height:1.9;">'
+                 f'<b>Dataset:</b> {esc(str(ds_info.get("filename")))} · version {esc(str(ds_info.get("version_number")))} '
+                 f'· sha256 {esc((ds_info.get("content_sha256") or "not recorded")[:16])}…<br>'
+                 f'<b>Route:</b> {esc(str(man["question"].get("route")))} &nbsp;·&nbsp; '
+                 f'<b>Application:</b> {esc(str(ver.get("app")))} ({esc(ver.get("git_sha") or "no git sha")}) &nbsp;·&nbsp; '
+                 f'<b>Prompts:</b> {esc(str(ver.get("prompts")))}<br>'
+                 f'<b>Models:</b> {esc(", ".join(man.get("models") or {}) or "none (deterministic)")}<br>'
+                 f'<b>Environment:</b> Python {esc(man["environment"].get("python", ""))}, pandas '
+                 f'{esc(man["environment"].get("pandas", ""))}, sandbox {esc(man["environment"].get("sandbox_backend", ""))}<br>'
+                 f'<b>Scripts run:</b> {len(man.get("executions") or [])} &nbsp;·&nbsp; '
+                 f'<b>Recorded:</b> {esc(str(man.get("recorded_at") or "reconstructed from history"))}</div>')
+            st.caption(man.get("reproducibility_note", ""))
+            st.download_button("Download run record (JSON)", __import__("json").dumps(man, indent=2, default=str),
+                               file_name=f"run_{qid}.json", mime="application/json", key="dl_manifest")
+    with compare_tab:
+        html('<div class="ds-row-meta">Run the same question again on exactly the same data version, or compare '
+             "this run with another to see whether a difference comes from the data or from the execution.</div>")
+        if st.button("Rerun on the same data version", key="rerun_same"):
+            try:
+                new = rerun_question(qid)
+                st.session_state["active_question_id"] = new["question_id"]
+                st.switch_page("pages/3_Analyses.py")
+            except ApiError as e:
+                st.error(str(e))
+        others = [q for q in questions if q["id"] != qid and q.get("has_dashboard")]
+        if others:
+            pick = st.selectbox("Compare with", others, format_func=lambda q: f"#{q['id']} · {q['text'][:70]} · {q['age']}",
+                                key="cmp_pick")
+            if st.button("Compare", key="cmp_go"):
+                try:
+                    cmp = compare_questions(pick["id"], qid)
+                    changed = [k for k, v in cmp["changed"].items() if v] or ["nothing"]
+                    st.markdown(f"**{cmp['explanation']}**")
+                    html(f'<div class="ds-row-meta">Recorded inputs that differ: {esc(", ".join(changed))}</div>')
+                    if cmp["kpi_changes"]:
+                        st.dataframe([{"KPI": c["label"], f"Run #{pick['id']}": c["a"], f"Run #{qid}": c["b"],
+                                       "Change %": None if c["pct"] is None else round(c["pct"], 2)}
+                                      for c in cmp["kpi_changes"]], use_container_width=True, hide_index=True)
+                    st.caption(cmp["note"])
+                except ApiError as e:
+                    st.error(str(e))
 
 
 # ------------------------------------------------------- ask your dashboard --
