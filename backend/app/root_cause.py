@@ -240,6 +240,7 @@ def _numeric_scan(df, dfx, profile, formula, base, fa, fb, exclude: set[str], bu
 
 BOOT_REPLICATES = 300
 BOOT_MAX_ROWS = 250_000
+BOOT_BATCH_CELLS = 2_000_000          # weights held at once (about 32 MB)
 BOOT_SEED = 20250101
 
 
@@ -248,23 +249,28 @@ def _row_parts(formula: me.Formula):
     sums/counts; None for anything else (the intervals are then not computed, and the report says so)."""
     t = formula.tree
 
-    def vec(agg):
-        fn, col = agg[1], agg[2]
+    def vec(node):
+        if node[0] == "num":
+            return lambda f: np.full(len(f), float(node[1]))
+        if node[0] == "bin":                       # sums added or subtracted, or multiplied by a constant
+            left, right = vec(node[2]), vec(node[3])
+            if not left or not right or node[1] == "/":
+                return None
+            op = {"+": np.add, "-": np.subtract, "*": np.multiply}[node[1]]
+            return lambda f: op(left(f), right(f))
+        fn, col = node[1], node[2]
         if fn == "sum" and col:
             return lambda f: pd.to_numeric(f[col], errors="coerce").fillna(0.0).to_numpy(float)
         if fn == "count":
             return (lambda f: f[col].notna().to_numpy(float)) if col else (lambda f: np.ones(len(f)))
         return None
-    if t[0] == "agg":
-        if t[1] in ("sum", "count"):
-            return vec(t), None
-        if t[1] == "avg" and t[2]:
-            return vec(("agg", "sum", t[2])), vec(("agg", "count", t[2]))
+    if t[0] == "agg" and t[1] in ("sum", "count"):
+        return vec(t), None
+    parts = inv._ratio_parts(formula)
+    if parts is None:
         return None
-    if t[0] == "bin" and t[1] == "/" and t[2][0] == "agg" and t[3][0] == "agg":
-        n, d = vec(t[2]), vec(t[3])
-        return (n, d) if n and d else None
-    return None
+    n, d = vec(parts[0].tree), vec(parts[1].tree)
+    return (n, d) if n and d else None
 
 
 class _Boot:
@@ -291,8 +297,18 @@ class _Boot:
         for period in ("a", "b"):
             for cell in set(c for g in groups.values() for c in g):
                 rows = np.flatnonzero(codes[period] == cell)
-                w = rng.poisson(1.0, size=(BOOT_REPLICATES, len(rows))).astype(float)
-                sums[(period, cell)] = (w @ self.num[period][rows], None if self.den is None else w @ self.den[period][rows])
+                num = self.num[period][rows]
+                den = None if self.den is None else self.den[period][rows]
+                # A few replicates at a time, so memory does not grow with rows x replicates. The generator fills a
+                # matrix replicate by replicate, so the batches draw exactly the weights one large matrix would.
+                step = max(1, BOOT_BATCH_CELLS // max(len(rows), 1))
+                num_sums, den_sums = [], []
+                for start in range(0, BOOT_REPLICATES, step):
+                    w = rng.poisson(1.0, size=(min(step, BOOT_REPLICATES - start), len(rows))).astype(float)
+                    num_sums.append(w @ num)
+                    if den is not None:
+                        den_sums.append(w @ den)
+                sums[(period, cell)] = (np.concatenate(num_sums), np.concatenate(den_sums) if den_sums else None)
         out = {}
         for name, cells in groups.items():
             val = {}

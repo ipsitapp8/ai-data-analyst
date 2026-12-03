@@ -132,6 +132,10 @@ def decide(question_text: str, profile: dict, resolution: dict, forced: str | No
                     "reasons": reasons + ["asks for the cause of a change",
                                           f"metric {spec['formula']} over time column {spec['time_column']}"],
                     "spec": spec, "metrics": metrics}
+        problem = investigator.metric_problem(profile, question_text) if has_time else None
+        if problem:      # the column named cannot be used as asked: say so, rather than let generated code add it up
+            return {"route": "clarify", "reasons": reasons + [problem],
+                    "clarification": {"reason": problem, "options": investigator.metric_options(profile, question_text)}}
         reasons.append("asks for the cause of a change, but no time column or no single metric could be identified")
         return {"route": "statistical", "reasons": reasons, "metrics": metrics}
 

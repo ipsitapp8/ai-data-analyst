@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import fallbacks, investigator, jobs
+from app import fallbacks, investigator, jobs, semantic
 from app import metric_engine as me
 from app.database import get_db
 from app import config
@@ -123,9 +123,14 @@ def ask_investigation(
     dataset = team_dataset(db, team, payload.dataset_id)
     profile = dataset.profile_json or {}
     question_text = payload.question.strip()
-    spec = investigator.infer_spec(profile, question_text)
+    resolution = semantic.resolve(db, team.id, dataset.id, question_text)
+    if resolution["ambiguous"]:
+        clash = resolution["ambiguous"][0]
+        names = " or ".join(c["name"] for c in clash["candidates"])
+        raise HTTPException(422, f"\"{clash['term']}\" matches more than one approved metric. Ask using the metric's name: {names}.")
+    spec = investigator.infer_spec(profile, question_text, resolution["metrics"])
     if spec is None:
-        raise HTTPException(422, _why_not(profile, question_text))
+        raise HTTPException(422, investigator.metric_problem(profile, question_text) or _why_not(profile, question_text))
     try:
         question, job, created = jobs.submit_question(
             db, team_id=team.id, dataset=dataset, text=question_text, created_by=user.id,

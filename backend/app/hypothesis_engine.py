@@ -347,12 +347,16 @@ class HypothesisEngine:
             formula = me.parse_formula(formula_text)
             if me.validate_against_profile(formula, self.profile):
                 formula = None
+            elif not self.approved_metrics and (unsafe := investigator.unsafe_aggregation(formula)):
+                self.model_notes.append(f"the metric proposed by the model was not used: {unsafe}")
+                formula = None
         except me.FormulaError:
             formula = None
         if formula is None:
             spec = investigator.infer_spec(self.profile, self.question, self.approved_metrics)
             if spec is None:
-                raise CannotInvestigate("No metric could be identified from the question on this dataset. "
+                raise CannotInvestigate(investigator.metric_problem(self.profile, self.question) or
+                                        "No metric could be identified from the question on this dataset. "
                                         "Name a numeric column or define the metric in the semantic layer.")
             formula, label = me.parse_formula(spec["formula"]), spec["label"]
             formula_source = "inferred from a column named in the question (the model's formula was not valid for this dataset)"
