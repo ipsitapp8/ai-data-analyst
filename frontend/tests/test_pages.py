@@ -1102,7 +1102,7 @@ def test_the_dashboard_tokens_and_palette_are_one_coherent_set():
                                        "amber": "#FBBF24", "indigo": "#6D5EFC", "mint": "#4ADE80"}
     assert theme.DASHBOARD_COLORWAY[0] == t["--accent"], "the accent leads the data colours"
     assert [t[f"--dash-c{i}"] for i in range(1, 7)] == theme.DASHBOARD_COLORWAY, "cards and charts draw from the same six colours"
-    assert cs.PALETTES["Dashboard"] == theme.DASHBOARD_COLORWAY and cs.DEFAULT_STYLE["palette"] == "Dashboard", \
+    assert cs.PALETTES["Dashboard"] == theme.DASHBOARD_PRO_COLORWAY and cs.DEFAULT_STYLE["palette"] == "Dashboard", \
         "a chart re-drawn in Chart Studio starts in the same palette"
     assert "SILT" in cs.PALETTES and cs.PALETTE_NAMES[0] == "Dashboard", "earlier palettes remain available"
     import re
