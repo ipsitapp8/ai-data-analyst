@@ -1074,7 +1074,7 @@ def test_the_dashboard_look_is_applied_on_the_dashboard_page_only(api, ws):
     assert declared.startswith("<style>.stMain,") and ":root" not in sheet, "tokens are set on the main area, never globally"
     assert "stSidebar" not in sheet, "the sidebar keeps the base look"
     assert all(f"{name}: {value};" in declared for name, value in theme.DASHBOARD_TOKENS.items())
-    assert theme.ACCENT == "#a78bfa" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
+    assert theme.ACCENT == "#FFFFFF" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
 
 
 def test_the_dashboard_shows_whatever_the_analysis_produced(api, ws):
@@ -1114,8 +1114,8 @@ def test_dashboard_charts_narrative_and_inspection_come_from_the_run(api, ws):
     assert len(figures) == len(stored["charts"]) >= 1
     drawn, source = figures[0].data[0], theme.figure_from_json(stored["charts"][0]["plotly_json"]).data[0]
     assert list(drawn.y) == list(source.y) and list(drawn.x) == list(source.x), "the plotted values are the computed ones"
-    assert drawn.marker.color == theme.DASHBOARD_COLORWAY[0], "generated charts take the dashboard's data colours"
-    assert list(figures[0].layout.colorway) == theme.DASHBOARD_COLORWAY
+    assert drawn.marker.color == theme.DASHBOARD_PRO_COLORWAY[0], "generated charts take the dashboard's data colours"
+    assert list(figures[0].layout.colorway) == theme.DASHBOARD_PRO_COLORWAY
 
     kpi = next(b for b in at.button if (b.key or "").startswith("kpibtn_") and not b.disabled)
     kpi.click().run()
@@ -1141,7 +1141,7 @@ def test_restyling_in_chart_studio_keeps_the_user_s_palette(api, ws):
     assert (colour if isinstance(colour, str) else colour[0]) == cs.rgba(first, cs.DEFAULT_STYLE["opacity"])
     saved = api.get(f"/api/questions/{out['question_id']}/dashboard", headers=ws["h"]).json()["view_overrides"]
     assert [v["chart_type"] for v in saved.values()] == ["hbar"], "the choice is saved for the team as before"
-    assert theme.CHART_COLORWAY[0] == "#a78bfa", "other pages' chart colours are the indigo-skin violet"
+    assert theme.CHART_COLORWAY[0] == "#5B9DFF", "other pages' chart colours are the product indigo"
 
 
 def test_chart_helpers_keep_their_default_colours_unless_given_a_colorway():
@@ -1177,7 +1177,7 @@ def test_the_dashboard_tokens_and_palette_are_one_coherent_set():
                                        "amber": "#FBBF24", "indigo": "#6D5EFC", "mint": "#4ADE80"}
     assert theme.DASHBOARD_COLORWAY[0] == t["--accent"], "the accent leads the data colours"
     assert [t[f"--dash-c{i}"] for i in range(1, 7)] == theme.DASHBOARD_COLORWAY, "cards and charts draw from the same six colours"
-    assert cs.PALETTES["Dashboard"] == theme.DASHBOARD_COLORWAY and cs.DEFAULT_STYLE["palette"] == "Dashboard", \
+    assert cs.PALETTES["Dashboard"] == theme.DASHBOARD_PRO_COLORWAY and cs.DEFAULT_STYLE["palette"] == "Dashboard", \
         "a chart re-drawn in Chart Studio starts in the same palette"
     assert "SILT" in cs.PALETTES and cs.PALETTE_NAMES[0] == "Dashboard", "earlier palettes remain available"
     import re
@@ -1523,7 +1523,7 @@ def test_home_shows_live_counts_animated_and_suggestions_that_prefill_the_questi
     ask_and_run(api, ws, "Total revenue by region")
     at = healthy(_home(ws))
     page_html = " ".join(str(m.value) for m in at.markdown)
-    assert 'class="num h-count" style="--n:1"' in page_html, "the verified count is a real number, animated by CSS"
+    assert 'class="h-float' not in page_html, "the hero shows the animation and its line of copy, not floating cards"
     assert "Every number," in page_html and "Try asking" in page_html
     chips = [b for b in at.button if b.key and b.key.startswith("chip_")]
     assert chips, "suggested questions are buttons"

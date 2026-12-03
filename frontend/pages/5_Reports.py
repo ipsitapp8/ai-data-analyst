@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import streamlit as st
 
-from api_client import ApiError, get_dashboard, list_questions
+from api_client import (ApiError, get_audit_trail, get_dashboard, get_evidence, get_manifest,
+                        list_questions)
+from report_builder import collect_and_build
 from style.theme import esc, html, page_header, page_setup, render_sidebar, verdict_badge, require_active_team
 
 page_setup("Reports")
@@ -13,7 +15,7 @@ require_active_team("Reports")
 
 page_header("Reports", "Every completed analysis, packaged and verified.")
 from style.theme import page_intro
-page_intro('Each finished analysis packaged as a report you can open, read and share, with a note on how the numbers were verified.', ['Run an analysis first', 'It appears here when it finishes', 'Open it to read or download'])
+page_intro('Each finished analysis as a professional audit report: summary, key numbers, charts, how every figure was verified, the method and the audit trail. Open it in a browser, or print it to PDF.', ['Run an analysis first', 'It appears here when it finishes', 'Download it, open it, or save it as a PDF'])
 
 try:
     questions = list_questions()
@@ -109,10 +111,10 @@ with st.container(key="flat_reports"):
             cache_key = f"report_text_{q['id']}"
             if cache_key in st.session_state:
                 st.download_button(
-                    "Download",
+                    "Download report",
                     data=st.session_state[cache_key],
-                    file_name=f"report_{q['id']}.txt",
-                    mime="text/plain",
+                    file_name=f"audit_report_{q['id']}.html",
+                    mime="text/html",
                     key=f"rp_dl_{q['id']}",
                 )
             else:
@@ -121,5 +123,12 @@ with st.container(key="flat_reports"):
                 # eagerly for every row on every page load meant N reports
                 # cost N dashboard fetches just to render the page at all.
                 if st.button("Prepare", key=f"rp_prep_{q['id']}"):
-                    st.session_state[cache_key] = build_report(q)
-                    st.rerun()
+                    try:
+                        with st.spinner("Building the audit report…"):
+                            st.session_state[cache_key] = collect_and_build(
+                                q, get_dashboard=get_dashboard, get_evidence=get_evidence,
+                                get_manifest=get_manifest, get_audit_trail=get_audit_trail)
+                    except ApiError as e:
+                        st.error(f"Could not build the report: {e}")
+                    else:
+                        st.rerun()

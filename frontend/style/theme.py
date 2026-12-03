@@ -38,9 +38,9 @@ ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 # Chart data gets real, distinct color even though the UI chrome around it
 # stays flat and neutral -- that split is normal (Excel, Grafana, Tableau all
 # do it): plain chrome, legible/vivid data encoding.
-CHART_COLORWAY = ["#a78bfa", "#f472b6", "#7dd3fc", "#fbbf24", "#6d5efc", "#4ade80"]
-ACCENT = "#a78bfa"      # violet -- the one interactive/brand UI color on the indigo skin
-ACCENT_2 = "#7dd3fc"    # sky -- in-progress/secondary state
+CHART_COLORWAY = ["#5B9DFF", "#F5A524", "#34D399", "#F87171", "#A78BFA", "#22D3EE"]
+ACCENT = "#FFFFFF"      # white -- the one interactive/brand UI colour on the pure-black skin
+ACCENT_2 = "#A1A1AA"    # grey -- in-progress/secondary state
 
 BASE_CSS = """
 <style>
@@ -504,6 +504,8 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # Violet leads; the pink, sky and amber follow for further series. chart_studio's "Dashboard"
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
+# The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
+DASHBOARD_PRO_COLORWAY = ["#5B9DFF", "#F5A524", "#34D399", "#F87171", "#A78BFA", "#22D3EE"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",
@@ -689,7 +691,8 @@ def inject_dashboard_theme() -> None:
     st.markdown(dashboard_theme_css(), unsafe_allow_html=True)
     glass = (Path(__file__).with_name("dashboard_glass.css")).read_text(encoding="utf-8")
     indigo = (Path(__file__).with_name("indigo.css")).read_text(encoding="utf-8")   # re-assert after the dashboard sheet
-    st.markdown("<style>" + " ".join(line.strip() for line in (glass + chr(10) + indigo).splitlines() if line.strip()) + "</style>", unsafe_allow_html=True)
+    pro = (Path(__file__).with_name("dashboard_pro.css")).read_text(encoding="utf-8")  # last word: the plain business look
+    st.markdown("<style>" + " ".join(line.strip() for line in (glass + chr(10) + indigo + chr(10) + pro).splitlines() if line.strip()) + "</style>", unsafe_allow_html=True)
 
 
 def esc(value) -> str:
@@ -726,7 +729,7 @@ def html(markup: str) -> None:
 _FONTS_LINK = (
     '<link rel="preconnect" href="https://fonts.googleapis.com">'
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Poppins:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500'
+    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Poppins:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500&family=Geist+Mono:wght@400;500'
     '&display=swap" rel="stylesheet">'
 )
 
@@ -794,7 +797,7 @@ def _sidebar_css() -> str:
     return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
 
 
-def inject_base_css() -> None:
+def inject_base_css(product: bool = True) -> None:
     skin = (Path(__file__).with_name("silt.css")).read_text(encoding="utf-8") + "\n" + (
         Path(__file__).with_name("glass.css")).read_text(encoding="utf-8") + "\n" + (
         Path(__file__).with_name("mindset.css")).read_text(encoding="utf-8") + "\n" + (
@@ -809,6 +812,16 @@ def inject_base_css() -> None:
     st.markdown(_READABLE_TEXT_CSS, unsafe_allow_html=True)
     st.markdown(_ONBOARD_HANDOFF_CSS, unsafe_allow_html=True)
     st.markdown(_sidebar_css(), unsafe_allow_html=True)
+    st.markdown(_product_css(main=product), unsafe_allow_html=True)
+
+
+def _product_css(main: bool = True) -> str:
+    """The plain business skin. style/product_sidebar.css (the sidebar) loads on every page; style/product.css (the
+    page itself) on every page except Home, which keeps its animated look. "@P" is a high-specificity page prefix."""
+    names = ["product.css", "motion.css", "product_sidebar.css"] if main else ["product_sidebar.css"]
+    raw = chr(10).join(Path(__file__).with_name(n).read_text(encoding="utf-8") for n in names)
+    raw = raw.replace("@P", ".stApp.stApp.stApp")
+    return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
 
 
 # After "Create workspace" the next run (the real page) can take several seconds on a slow backend or database, and
@@ -1100,6 +1113,7 @@ def _render_workspace_switcher() -> None:
         active_c = st.session_state.get("active_community_id", c_ids[0])
         if active_c not in c_ids:
             active_c = c_ids[0]
+        html('<div class="tn-lbl">Workspace</div>')
         c_idx = st.selectbox(
             "Community", range(len(c_ids)), index=c_ids.index(active_c),
             format_func=lambda i: c_labels[c_ids[i]], key="ws_community_select",
@@ -1118,6 +1132,7 @@ def _render_workspace_switcher() -> None:
         active_t = st.session_state.get("active_team_id")
         if active_t not in t_ids:
             active_t = t_ids[0]
+        html('<div class="tn-lbl">Team</div>')
         t_idx = st.selectbox(
             "Team", range(len(t_ids)), index=t_ids.index(active_t),
             format_func=lambda i: t_labels[t_ids[i]], key="ws_team_select",
@@ -1193,9 +1208,18 @@ _LOGO = (
 )
 
 
-def _account_card() -> None:
-    """The workspace / account selector at the foot of the sidebar: a card showing where you are; it opens the workspace
-    switcher and Log out. Only the label is new, the switcher and the log-out button are the existing ones."""
+# The pages, grouped for the top navigation. Every key is a key of NAV_PAGES; Home and Overview sit on the bar itself.
+NAV_GROUPS = [
+    ("ask", "Ask", ["datasets", "analyses", "analyst", "copilot"]),
+    ("investigate", "Investigate", ["investigations", "data_quality"]),
+    ("verify", "Verify", ["audit", "semantic", "evaluation"]),
+    ("decide", "Decide", ["what_if", "dashboards", "reports"]),
+    ("team", "Team", ["scheduled", "discussion", "team_overview", "workspaces"]),
+]
+
+
+def _account_menu() -> None:
+    """Right end of the top bar: the active workspace. It opens the workspace switcher and Log out (the existing ones)."""
     user = current_user() or {}
     active_team = st.session_state.get("active_team_id")
     workspace, team = _active_workspace_name(user), ""
@@ -1208,11 +1232,11 @@ def _account_card() -> None:
         pass
     who = (user.get("display_name") or user.get("email") or "Account").strip()
     initial = (workspace[:1] or who[:1] or "S").upper()
-    sub = f"{team} \u00b7 {who}" if team else who
-    css_str = lambda v: '"' + str(v).replace("\\", "").replace('"', "").replace("\n", " ")[:42] + '"'
-    st.markdown(f"<style>.st-key-sb_account button{{--ini:{css_str(initial)};--sub:{css_str(sub)};}}</style>", unsafe_allow_html=True)
-    with st.container(key="sb_account"):
-        with st.popover(workspace or "Workspace", use_container_width=True):
+    css_str = lambda v: '"' + str(v).replace(chr(92), '').replace('"', '').replace(chr(10), ' ')[:42] + '"'
+    st.markdown(f"<style>.st-key-tn_account button{{--ini:{css_str(initial)};}}</style>", unsafe_allow_html=True)
+    with st.container(key="tn_account"):
+        with st.popover(workspace or "Workspace"):
+            html(f'<div class="ds-row-meta" style="margin-bottom:8px;">{esc(who)}{(" " + chr(183) + " " + esc(team)) if team else ""}</div>')
             _render_workspace_switcher()
             if current_user() and st.button("Log out", key="nav_logout"):
                 logout()
@@ -1220,31 +1244,33 @@ def _account_card() -> None:
 
 
 def render_sidebar(current: str) -> None:
-    """Brand, grouped navigation, and the workspace / account card; plus the top status strip."""
-    render_topbar()
+    """The top navigation bar (the page name is kept for every caller): brand, Home, Overview, five grouped menus and the
+    workspace / account menu. Replaces the old left sidebar."""
     if st.session_state.get("flash"):
         st.success(st.session_state.pop("flash"))
     if st.session_state.get("flash_error"):
         st.error(st.session_state.pop("flash_error"))
-    with st.sidebar:
-        html(f'<div class="sb-brand"><div class="sb-logo">{_LOGO_MARK}</div>'
-             '<div class="sb-wm"><b>Silt</b><span>Data intelligence</span></div></div>')
-        with st.container(key="nav"):
-            unread = _unread_alert_count()
-            pages = {key: (label, target) for key, label, target in NAV_PAGES}
+    unread = _unread_alert_count()
+    pages = {key: (label, target) for key, label, target in NAV_PAGES}
 
-            def _item(key: str) -> None:
-                label, target = pages[key]
-                shown = f"{label}  \u00b7  {unread}" if key == "scheduled" and unread else label
-                if st.button(shown, key=f"nav_{key}", disabled=(key == current)):
-                    st.switch_page(target)
+    def _item(key: str, full: bool = False) -> None:
+        label, target = pages[key]
+        shown = f"{label}  ·  {unread}" if key == "scheduled" and unread else label
+        if st.button(shown, key=f"nav_{key}", disabled=(key == current), use_container_width=full):
+            st.switch_page(target)
 
-            for key in NAV_MAIN:
-                _item(key)
-            with st.expander("More", expanded=current in NAV_MORE):
-                for key in NAV_MORE:
-                    _item(key)
-        _account_card()
+    with st.container(key="topnav", horizontal=True, vertical_alignment="center"):
+        html(f'<div class="tn-brand"><div class="tn-logo">{_LOGO_MARK}</div>Silt</div>')
+        with st.container(key="tn_pill", horizontal=True, vertical_alignment="center"):
+            _item("home")
+            _item("overview")
+            for gid, gname, keys in NAV_GROUPS:
+                on = current in keys
+                with st.container(key=f"tn_on_{gid}" if on else f"tn_{gid}"):
+                    with st.popover(gname):
+                        for k in keys:
+                            _item(k, full=True)
+        _account_menu()
 
 
 def require_active_team(title: str = "") -> None:
@@ -1785,11 +1811,11 @@ _INTRO_CSS = """<style>
 .pi summary::-webkit-details-marker { display: none; }
 .pi summary::before { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; margin-right: 2px; }
 .pi details[open] summary::before { transform: rotate(45deg); }
-.pi summary:hover { color: #f3b24f; }
+.pi summary:hover { color: #A5ABF5; }
 .pi .pi-steps { display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); gap: 0 28px; margin: 10px 0 0; padding: 16px 0 0; border-top: 1px solid rgba(242,239,231,.10); list-style: none; counter-reset: pi; }
 @media (max-width: 760px) { .pi .pi-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .pi .pi-steps li { counter-increment: pi; font: 400 14px/1.55 "Inter", system-ui, sans-serif; color: #b4b0c6; padding: 0 0 14px; }
-.pi .pi-steps li::before { content: counter(pi, decimal-leading-zero); display: block; font: 500 12px/1 "JetBrains Mono", ui-monospace, Consolas, monospace; color: #f3b24f; margin-bottom: 8px; letter-spacing: .04em; }
+.pi .pi-steps li::before { content: counter(pi, decimal-leading-zero); display: block; font: 500 12px/1 "JetBrains Mono", ui-monospace, Consolas, monospace; color: #A5ABF5; margin-bottom: 8px; letter-spacing: .04em; }
 .pi .pi-note { margin: 2px 0 0; font: 400 13px/1.55 "Inter", system-ui, sans-serif; color: #8c88a3; }
 </style>"""
 

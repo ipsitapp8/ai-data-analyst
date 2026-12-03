@@ -483,7 +483,8 @@ def _evidence_section(report: dict) -> None:
     family = (report.get("change_evidence") or {}).get("family") or {}
     st.caption("“Evidence of location” means the measurements show the change sits in that segment. It is never evidence of what "
                "caused it: a segment that moved is a place to look, not an explanation."
-               + (f" The {family['comparisons']} segment tests are {family['method']}-adjusted together."
+               + (f" The {family['comparisons']} segment tests are {family['method']}-adjusted"
+                  + (f" for all {family['screened']} segments screened." if family.get("screened") else " together.")
                   if family.get("comparisons") else ""))
 
 

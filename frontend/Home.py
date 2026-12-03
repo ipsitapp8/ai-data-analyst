@@ -22,8 +22,9 @@ render_sidebar("home")
 # Page-scoped skin (style/home.css): every rule hangs off .hm-scope, so no other page is affected.
 _FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
           '<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500'
-          '&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">')
-_css = (Path(__file__).resolve().parent / "style" / "home.css").read_text(encoding="utf-8")
+          '&family=JetBrains+Mono:wght@400;500&family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">')
+_css = ((Path(__file__).resolve().parent / "style" / "home.css").read_text(encoding="utf-8") + chr(10)
+        + (Path(__file__).resolve().parent / "style" / "home_theme.css").read_text(encoding="utf-8"))
 # one line, because markdown ends an HTML block at the first blank line
 st.markdown(_FONTS + "<style>" + " ".join(line.strip() for line in _css.splitlines() if line.strip()) + "</style>"
             '<div class="hm-scope"></div>', unsafe_allow_html=True)
@@ -167,32 +168,8 @@ def _steps() -> str:
 
 @st.fragment(run_every=_REFRESH if _has_team else None)
 def _hero_stage() -> None:
-    datasets, questions = _load()
-    verified = _verified_of(questions)
-    pool = [q for _, q in suggestions(datasets)] or list(EXAMPLE_QUESTIONS)
-    sub = (f"<b>of {len(questions)}</b> run in this workspace" if questions
-           else "<b>ready</b> when you are")
-    running = ('<div class="h-running"><span class="silt-dot silt-dot-on"></span>Analysis running</div>'
-               if has_active_run(questions) else "")
-    nxt = "".join(f"<div>{esc(q)}</div>" for q in pool[1:4])
-    html(
-        f"""
-        <div class="h-stage">
-          <div class="h-float h-ask">
-            <div class="h-ask-head"><div class="h-ask-ico">{I_SPARK}</div>
-              <div class="h-ask-q"><small>Ask Silt</small>{esc(pool[0])}</div></div>
-            <div class="h-ask-list">{nxt}</div>
-          </div>
-          <div class="h-float h-metric">
-            <div class="lbl">Analyses verified</div>
-            <div class="num h-count" style="--n:{len(verified)}" aria-label="{len(verified)}"></div>
-            <div class="sub">{sub}</div>
-            {running}
-          </div>
-          <div class="h-stage-title">Every number,<br>checked twice.</div>
-        </div>
-        """
-    )
+    # The hero's right side is the particle animation and one line of copy; the two floating cards were removed.
+    html('<div class="h-stage"><div class="h-stage-title">Every number,<br>checked twice.</div></div>')
 
 
 @st.fragment(run_every=_REFRESH if _has_team else None)
@@ -266,9 +243,11 @@ with st.container(key="home_hero"):
             _chips()
         html('<div class="h-proof"><span>Runs in a secure sandbox</span><span>Every number verified</span>'
              '<span>Fully auditable</span></div>')
-        html('<div class="h-lede" style="margin-top:18px;"><b>New here? Three steps.</b> '
-             '1. Upload a CSV or Excel file on <em>Datasets</em>. 2. Ask a question on <em>Analyses</em>, or chat on <em>Silt Copilot</em>. '
-             '3. Read the answer, with its checks, on <em>Dashboards</em> and <em>Reports</em>.</div>')
+        html('<div class="h-start"><div class="h-start-title">New here? Three steps.</div><ol class="h-start-steps">'
+             '<li><b>01</b><span>Upload a CSV or Excel file on <em>Datasets</em>.</span></li>'
+             '<li><b>02</b><span>Ask a question on <em>Analyses</em>, or chat on <em>Silt Copilot</em>.</span></li>'
+             '<li><b>03</b><span>Read the answer, with its checks, on <em>Dashboards</em> and <em>Reports</em>.</span></li>'
+             '</ol></div>')
     with right:
         with st.container(key="home_stage"):
             st.iframe(SCENE_HTML, height=470)   # canvas scene; cards below float over it

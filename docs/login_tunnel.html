@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Silt sign-in: tunnel + beams (mockup)</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font-family:Inter,"Segoe UI",system-ui,sans-serif;overflow:hidden}
+.stage{position:fixed;inset:0;display:grid;place-items:center;overflow:hidden;background:radial-gradient(60% 55% at 50% 50%,#0a0a0b,#000 75%)}
+
+/* tunnel: spokes + nested frames that keep zooming toward you */
+.spokes{position:absolute;inset:-20%;background:repeating-conic-gradient(from 0deg at 50% 50%,rgba(255,255,255,.13) 0 .35deg,transparent .35deg 7.5deg);
+  -webkit-mask-image:radial-gradient(circle at 50% 50%,transparent 0,transparent 14%,#000 55%,transparent 92%);mask-image:radial-gradient(circle at 50% 50%,transparent 0,transparent 14%,#000 55%,transparent 92%)}
+.frame{position:absolute;left:50%;top:50%;width:56vmin;height:42vmin;border:1px solid rgba(255,255,255,.16);border-radius:3px;transform:translate(-50%,-50%) scale(.3);opacity:0;animation:zoom 12s linear infinite}
+.frame:nth-of-type(2){animation-delay:-3s}.frame:nth-of-type(3){animation-delay:-6s}.frame:nth-of-type(4){animation-delay:-9s}
+@keyframes zoom{0%{transform:translate(-50%,-50%) scale(.25);opacity:0}15%{opacity:.9}100%{transform:translate(-50%,-50%) scale(3.2);opacity:0}}
+.vignette{position:absolute;inset:0;background:radial-gradient(70% 65% at 50% 50%,transparent 40%,#000 100%);pointer-events:none}
+
+/* beams: coloured bars that fly from the edges toward the card and fade out */
+.beam{position:absolute;left:50%;top:50%;width:26px;height:190px;border-radius:3px;transform-origin:50% 50%;opacity:0;filter:blur(.4px);
+  animation:fly var(--t,6s) cubic-bezier(.4,0,.8,1) infinite;animation-delay:var(--d,0s)}
+@keyframes fly{
+  0%{opacity:0;transform:rotate(var(--a)) translateY(-62vmin) scaleY(1.7)}
+  15%{opacity:.95}
+  75%{opacity:.75}
+  100%{opacity:0;transform:rotate(var(--a)) translateY(-17vmin) scaleY(.5)}}
+.b1{--a:-78deg;--d:0s;--t:6.2s;background:linear-gradient(#FFB020,#ff7a00)}
+.b2{--a:-14deg;--d:-2.1s;--t:5.6s;background:linear-gradient(#54A8FF,#2a6bff)}
+.b3{--a:96deg;--d:-3.4s;--t:6.8s;background:linear-gradient(#ffe29a,#FFB020)}
+.b4{--a:168deg;--d:-1.2s;--t:5.9s;background:linear-gradient(#9fd0ff,#54A8FF)}
+.b5{--a:44deg;--d:-4.6s;--t:7.2s;background:linear-gradient(#ffffff,#b9b9c4);width:14px}
+.b6{--a:-130deg;--d:-5.3s;--t:6.4s;background:linear-gradient(#FFB020,#c96a00);width:18px}
+
+/* the card, same shape as the real one */
+.card{position:relative;z-index:5;width:min(400px,86vw);padding:28px 28px 26px;background:#0A0A0B;border:1px solid rgba(255,255,255,.14);border-radius:16px;box-shadow:0 40px 120px rgba(0,0,0,.8)}
+.card h1{font:500 26px/1.15 "Newsreader",Georgia,serif;letter-spacing:-.02em;margin-bottom:6px}
+.card p.s{font-size:13.5px;color:#A1A1AA;margin-bottom:18px}
+.g{height:42px;border:1px solid rgba(255,255,255,.18);border-radius:999px;background:rgba(255,255,255,.04);display:grid;place-items:center;font-size:13.5px;margin-bottom:14px}
+.or{display:flex;align-items:center;gap:10px;font-size:12px;color:#8a8a93;margin:6px 0 14px}.or:before,.or:after{content:"";flex:1;height:1px;background:rgba(255,255,255,.1)}
+.lbl{font-size:12.5px;color:#B4B4BC;margin:10px 0 6px}
+.f{height:42px;border:1px solid rgba(255,255,255,.14);border-radius:10px;background:#050506}
+.btn{height:42px;border-radius:999px;background:#fff;color:#000;display:grid;place-items:center;font-weight:600;font-size:13.5px;margin-top:18px}
+.brand{position:fixed;left:44px;top:30px;z-index:6;font-weight:600;display:flex;align-items:center;gap:10px}
+.brand i{width:26px;height:26px;border-radius:7px;background:#141416;border:1px solid rgba(255,255,255,.3)}
+.back{position:fixed;right:44px;top:34px;z-index:6;font-size:13px;color:#B4B4BC}
+@media (prefers-reduced-motion:reduce){.frame,.beam{animation:none;opacity:.5}}
+</style></head><body>
+<div class="stage">
+  <div class="spokes"></div>
+  <div class="frame"></div><div class="frame"></div><div class="frame"></div><div class="frame"></div>
+  <div class="beam b1"></div><div class="beam b2"></div><div class="beam b3"></div><div class="beam b4"></div><div class="beam b5"></div><div class="beam b6"></div>
+  <div class="vignette"></div>
+  <div class="brand"><i></i>Silt</div><div class="back">&larr; Back to home</div>
+  <div class="card">
+    <h1>Welcome back.</h1><p class="s">Sign in to your team's workspace.</p>
+    <div class="g">Continue with Google</div><div class="or">or use email</div>
+    <div class="lbl">Email</div><div class="f"></div><div class="lbl">Password</div><div class="f"></div>
+    <div class="btn">Log in</div>
+  </div>
+</div>
+</body></html>

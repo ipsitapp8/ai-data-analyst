@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Silt: inner page, 4 ways to add life</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#1a1a1d;color:#fff;font-family:Inter,"Segoe UI",system-ui,sans-serif;padding:28px}
+h2{font:600 14px/1 Inter;color:#cfcfd6;margin:34px 0 12px}
+h2 small{font-weight:400;color:#8a8a93;margin-left:10px}
+.page{position:relative;height:520px;border-radius:14px;overflow:hidden;background:#000;border:1px solid #2a2a2f;isolation:isolate}
+.nav{position:absolute;top:0;left:0;right:0;height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 40px;border-bottom:1px solid rgba(255,255,255,.08);z-index:5;background:#000}
+.brand{font-weight:600}.pill{display:flex;gap:2px;padding:4px;border:1px solid rgba(255,255,255,.12);border-radius:99px;background:rgba(255,255,255,.05)}
+.pill span{padding:6px 12px;border-radius:99px;font-size:12.5px;color:#9a9aa3}.pill .on{background:rgba(255,255,255,.14);color:#fff}
+.acct{font-size:12.5px;border:1px solid rgba(255,255,255,.12);border-radius:99px;padding:6px 12px}
+.body{position:absolute;inset:56px 0 0 0;padding:40px 40px;z-index:3}
+.eyebrow{font:500 11px/1 "Geist Mono",ui-monospace,Consolas,monospace;letter-spacing:.07em;text-transform:uppercase;color:#9a9aa3;display:flex;align-items:center;gap:9px}
+.eyebrow i{width:6px;height:6px;border-radius:50%;background:#FFB020}
+h1{font:500 30px/1.2 Inter;letter-spacing:-.02em;margin:14px 0 8px}
+.sub{font-size:14.5px;color:#9a9aa3;max-width:60ch;line-height:1.55}
+.tabs{display:flex;gap:8px;margin:26px 0 18px}.tabs span{font-size:12.5px;padding:7px 14px;border:1px solid rgba(255,255,255,.14);border-radius:99px;color:#cfcfd6}.tabs .on{background:rgba(255,255,255,.14);color:#fff;border-color:#fff}
+.field{height:42px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:#050506;display:flex;align-items:center;padding:0 14px;font-size:13.5px;margin-bottom:12px}
+.note{height:48px;border:1px solid rgba(255,255,255,.10);border-radius:10px;background:#070708;display:flex;align-items:center;padding:0 18px;font-size:13.5px;box-shadow:inset 3px 0 0 rgba(255,176,32,.7)}
+
+/* A: beam cards + top spotlight (Linear / Resend feel) */
+.A:before{content:"";position:absolute;left:50%;top:-120px;width:760px;height:340px;transform:translateX(-50%);background:radial-gradient(closest-side,rgba(255,255,255,.12),transparent);z-index:1;animation:breathe 7s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.55}}
+.A .field,.A .note{position:relative}
+.A .beam{position:relative;border-radius:10px;overflow:hidden}
+.A .beam:before{content:"";position:absolute;inset:-1px;background:conic-gradient(from var(--a),transparent 0 80%,rgba(255,176,32,.9) 90%,transparent 100%);animation:spin 6s linear infinite;border-radius:inherit}
+@property --a{syntax:"<angle>";initial-value:0deg;inherits:false}
+@keyframes spin{to{--a:360deg}}
+.A .beam>div{position:relative;margin:1px;border-radius:9px;background:#050506;height:46px;display:flex;align-items:center;padding:0 18px;font-size:13.5px}
+
+/* B: a data line drifts behind the header (thematic: it is a data product) */
+.B svg{position:absolute;left:0;right:0;top:62px;width:100%;height:190px;z-index:1;opacity:.55}
+.B path.line{fill:none;stroke:#FFB020;stroke-width:1.6;stroke-dasharray:1400;stroke-dashoffset:1400;animation:draw 9s ease-in-out infinite alternate}
+.B path.area{fill:url(#g);opacity:.9}
+.B path.line2{fill:none;stroke:#54A8FF;stroke-width:1.2;stroke-dasharray:1400;stroke-dashoffset:1400;animation:draw 12s ease-in-out infinite alternate-reverse;opacity:.8}
+@keyframes draw{to{stroke-dashoffset:0}}
+.B .dot{position:absolute;top:150px;right:130px;width:8px;height:8px;border-radius:50%;background:#FFB020;z-index:2;box-shadow:0 0 0 0 rgba(255,176,32,.6);animation:ping 2.4s infinite}
+@keyframes ping{70%{box-shadow:0 0 0 14px rgba(255,176,32,0)}100%{box-shadow:0 0 0 0 rgba(255,176,32,0)}}
+
+/* C: a soft aurora band behind the header, a light sweep across the title once */
+.C .aur{position:absolute;left:-10%;right:-10%;top:30px;height:230px;z-index:1;filter:blur(46px);opacity:.55;background:radial-gradient(40% 70% at 25% 50%,rgba(255,176,32,.55),transparent 70%),radial-gradient(40% 70% at 72% 40%,rgba(84,168,255,.45),transparent 70%);animation:sway 14s ease-in-out infinite alternate}
+@keyframes sway{to{transform:translateX(7%) scale(1.06)}}
+.C h1{background:linear-gradient(100deg,#fff 40%,#ffd88a 50%,#fff 60%) 150% 0/250% 100% no-repeat;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:sweep 5s ease-in-out 1s infinite}
+@keyframes sweep{to{background-position:-50% 0}}
+
+/* D: no decoration at all; micro-interactions only */
+.D .tabs span{position:relative;overflow:hidden}
+.D .tabs .on:after{content:"";position:absolute;left:0;bottom:0;height:2px;width:100%;background:#FFB020;transform-origin:left;animation:grow 1.2s cubic-bezier(.2,.7,.2,1) infinite alternate}
+@keyframes grow{from{transform:scaleX(.2)}to{transform:scaleX(1)}}
+.D .rise{animation:rise 1.1s cubic-bezier(.2,.7,.2,1) infinite alternate}
+.D .rise:nth-child(2){animation-delay:.12s}.D .rise:nth-child(3){animation-delay:.24s}
+@keyframes rise{from{opacity:.25;transform:translateY(10px)}to{opacity:1;transform:none}}
+.D .sk{height:12px;border-radius:6px;background:linear-gradient(90deg,#0c0c0e 25%,#1b1b1f 50%,#0c0c0e 75%);background-size:300% 100%;animation:shim 1.8s linear infinite;margin:10px 0}
+@keyframes shim{to{background-position:-300% 0}}
+</style></head><body>
+
+<h2>A &mdash; Beam on the cards + a soft spotlight <small>cards get a thin gold light that travels around the border; a faint spotlight breathes at the top</small></h2>
+<div class="page A"><div class="nav"><span class="brand">Silt</span><div class="pill"><span>Home</span><span>Overview</span><span>Ask</span><span class="on">Investigate</span><span>Verify</span></div><span class="acct">Legacy</span></div>
+<div class="body"><div class="eyebrow"><i></i>Root cause</div><h1>Where did the number move?</h1><p class="sub">Locate where a metric changed between two periods. The evidence is descriptive and is kept clearly separate from cause.</p>
+<div class="tabs"><span class="on">1 · Ask</span><span>2 · Findings</span><span>3 · Evidence</span><span>History</span></div>
+<div class="beam"><div>Emp Dataset.csv</div></div><div style="height:12px"></div><div class="beam"><div>This dataset has no date column, so two periods cannot be compared.</div></div></div></div>
+
+<h2>B &mdash; A data line drifts behind the header <small>a gold and a blue line draw themselves slowly; a dot pings on the latest point</small></h2>
+<div class="page B"><div class="nav"><span class="brand">Silt</span><div class="pill"><span>Home</span><span>Overview</span><span>Ask</span><span class="on">Investigate</span><span>Verify</span></div><span class="acct">Legacy</span></div>
+<svg viewBox="0 0 1000 190" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB020" stop-opacity=".18"/><stop offset="1" stop-color="#FFB020" stop-opacity="0"/></linearGradient></defs>
+<path class="area" d="M0 150 C120 140 160 90 260 105 S420 150 520 100 S700 40 780 70 S920 30 1000 40 L1000 190 L0 190Z"/>
+<path class="line" d="M0 150 C120 140 160 90 260 105 S420 150 520 100 S700 40 780 70 S920 30 1000 40"/>
+<path class="line2" d="M0 120 C100 130 180 160 290 130 S470 70 560 110 S740 150 820 110 S940 90 1000 100"/></svg><div class="dot"></div>
+<div class="body"><div class="eyebrow"><i></i>Root cause</div><h1>Where did the number move?</h1><p class="sub">Locate where a metric changed between two periods. The evidence is descriptive and is kept clearly separate from cause.</p>
+<div class="tabs" style="margin-top:96px"><span class="on">1 · Ask</span><span>2 · Findings</span><span>3 · Evidence</span><span>History</span></div>
+<div class="field">Emp Dataset.csv</div><div class="note">This dataset has no date column, so two periods cannot be compared.</div></div></div>
+
+<h2>C &mdash; Aurora band + a light sweep on the title <small>a blurred gold and blue glow sways behind the header; a shine crosses the title every few seconds</small></h2>
+<div class="page C"><div class="nav"><span class="brand">Silt</span><div class="pill"><span>Home</span><span>Overview</span><span>Ask</span><span class="on">Investigate</span><span>Verify</span></div><span class="acct">Legacy</span></div>
+<div class="aur"></div><div class="body"><div class="eyebrow"><i></i>Root cause</div><h1>Where did the number move?</h1><p class="sub">Locate where a metric changed between two periods. The evidence is descriptive and is kept clearly separate from cause.</p>
+<div class="tabs"><span class="on">1 · Ask</span><span>2 · Findings</span><span>3 · Evidence</span><span>History</span></div>
+<div class="field">Emp Dataset.csv</div><div class="note">This dataset has no date column, so two periods cannot be compared.</div></div></div>
+
+<h2>D &mdash; No decoration, only polish <small>blocks rise in one after another, the active tab's underline grows, loading placeholders shimmer</small></h2>
+<div class="page D"><div class="nav"><span class="brand">Silt</span><div class="pill"><span>Home</span><span>Overview</span><span>Ask</span><span class="on">Investigate</span><span>Verify</span></div><span class="acct">Legacy</span></div>
+<div class="body"><div class="eyebrow"><i></i>Root cause</div><h1>Where did the number move?</h1><p class="sub">Locate where a metric changed between two periods. The evidence is descriptive and is kept clearly separate from cause.</p>
+<div class="tabs"><span class="on">1 · Ask</span><span>2 · Findings</span><span>3 · Evidence</span><span>History</span></div>
+<div class="rise field">Emp Dataset.csv</div><div class="rise note">This dataset has no date column, so two periods cannot be compared.</div>
+<div class="rise" style="margin-top:14px"><div class="sk" style="width:62%"></div><div class="sk" style="width:84%"></div><div class="sk" style="width:48%"></div></div></div></div>
+</body></html>

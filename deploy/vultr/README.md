@@ -63,6 +63,15 @@ Caddy then gets and renews the certificate itself.
 
 ## Update
 
+One command (as root on the server; it does not touch the Caddyfile or the env files):
+
+```bash
+bash /opt/silt/deploy/vultr/update.sh            # latest main
+bash /opt/silt/deploy/vultr/update.sh <branch>   # another branch
+```
+
+By hand, the same thing:
+
 ```bash
 cd /opt/silt && git pull
 /opt/silt/.venv/bin/python -m pip install -r backend/requirements.txt -r frontend/requirements.txt

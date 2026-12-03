@@ -2,9 +2,9 @@
    Same design language as Root cause and What-if: serif headings, mono amber labels, hairline cards with small corners,
    Inter body text. The hero's particle animation and the page background are left as they are. */
 .stApp .stMain:has(.hm-scope) {
-  --hm-ink: #f2efe7; --hm-ink-2: #bdb9cc; --hm-ink-3: #8c88a3;
+  --hm-ink: #f2efe7; --hm-ink-2: #c4beb0; --hm-ink-3: #8f897c;
   --hm-line: rgba(242,239,231,.11); --hm-line-2: rgba(242,239,231,.22); --hm-panel: rgba(255,255,255,.028);
-  --hm-card: rgba(14,11,32,.88);
+  --hm-card: rgba(16,14,10,.9);
   --hm-amber: #f3b24f; --hm-amber-hi: #ffc66e; --hm-amber-soft: rgba(243,178,79,.14);
   --hm-serif: "Newsreader", "Source Serif 4", Georgia, serif; --hm-sans: "Inter", system-ui, sans-serif; --hm-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
 }
