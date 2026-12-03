@@ -152,5 +152,18 @@ button[kind="secondary"]:hover, .stDownloadButton > button:hover {
 
 /* a row of text + button(s): everything sits on one centre line, and the text column may shrink so nothing is pushed out */
 .stApp [class*="st-key-card"] [data-testid="stHorizontalBlock"], .stApp [class*="st-key-flat"] [data-testid="stHorizontalBlock"] { align-items: center; gap: 1rem; }
-.stApp [data-testid="stColumn"] { min-width: 0; }
+/* columns may shrink beside each other on a wide screen; on a phone Streamlit stacks them, and must be left to */
+@media (min-width: 641px) { .stApp [data-testid="stColumn"] { min-width: 0; } }
+@media (max-width: 640px) {
+  .stApp .silt-topbar { max-width: calc(100vw - 76px); gap: 10px; padding-left: 14px; }
+  .stApp .silt-tb-status { font-size: .7rem; white-space: nowrap; }
+  .stApp .silt-tb-avatar { flex-shrink: 0; }
+  .stApp .silt-tb-user { padding-left: 10px; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* a six-column table keeps readable columns and scrolls sideways inside its card */
+  .stApp .st-key-flat_table { overflow-x: auto; }
+  .stApp .st-key-flat_table [data-testid="stMarkdownContainer"] > div { min-width: 720px; overflow-wrap: normal; }
+  .stApp .st-key-flat_table [data-testid="stMarkdownContainer"] > div > div { min-width: 0; }
+  .stApp .st-key-flat_table .ds-row-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
+@media (max-width: 480px) { .stApp .silt-tb-status { font-size: 0; gap: 0; } }
 .stApp [data-testid="stMarkdownContainer"] { overflow-wrap: anywhere; }

@@ -31,3 +31,22 @@ web/node_modules/
 web/.next/
 web/.env.local
 .run-local/
+
+# Environment files and their backups or variants hold keys: only the example templates are committed.
+.env
+.env.*
+*.env
+!.env.example
+!*.env.example
+.streamlit/secrets.toml
+.streamlit/secrets.toml.*
+!.streamlit/secrets.toml.example
+*.pem
+*.key
+
+# Runtime data written by the app, datasets dropped into the project root, and the separate marketing-site repository.
+backend/data/analyst_memory/
+backend/data/analyst_documents/
+/*.csv
+/*.xlsx
+/web/

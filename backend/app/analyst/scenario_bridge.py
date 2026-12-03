@@ -153,6 +153,9 @@ def try_answer(message: str, df: pd.DataFrame, memory: dict, filename: str | Non
     for k, v in (base["sources"] or {}).items():
         if v.get("source") == "dataset":
             notes.append(f"{spec['inputs'][k]['label']} = {v['formula']} over {base['rows_used']:,} rows.")
+    notes += [f"Baseline not confirmed: {r['label'].lower()} differs from {r['basis']}." for r in base.get("reconciliation") or []
+              if not r["agrees"]]
+    notes += [f"Baseline caveat: {c}" for c in base.get("caveats") or []]
     for n, v in (memory.get("scenario_inputs") or {}).items():
         if n in spec["inputs"]:
             notes.append(f"{spec['inputs'][n]['label']} = {v:,.10g}, as you told me.")
@@ -174,5 +177,7 @@ def try_answer(message: str, df: pd.DataFrame, memory: dict, filename: str | Non
     compact = None
     if result:
         compact = {k: result[k] for k in ("kind", "status", "model", "primary_output", "message") if k in result}
+        # the service's own independent check travels with the result: the answer's verification line reads it
+        compact["verification"] = {"status": ver or "not run"}
     return {"answer": answer, "plan": {"type": "scenario", "model": model, "action": (out.get("intent") or {}).get("action"), "mapping": mapping},
             "calls": [{"tool": "scenario_service", "status": "ok", "result": compact or {}}], "notes": notes, "details": details}

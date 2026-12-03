@@ -19,6 +19,7 @@ The data rules are the same as the program's (one policy): exact duplicates are 
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -382,8 +383,74 @@ def _scope_select(scope: dict | None) -> dict:
     return sel
 
 
+_SCENARIO_TOOLS = {"column_change", "multi_column_change", "scenario_service"}
+
+
+def _check_scenario(call: dict, df: pd.DataFrame, scope: dict | None) -> tuple[str, list[dict]]:
+    """A hypothetical result checked a second way. Data-column changes are recomputed here with plain pandas from the
+    records and the changes asked for (not with app/analyst/scenario.py); the What-If service's result carries the
+    service's own independent recomputation (app/scenario_verify.py), whose status is taken as it is -- never upgraded."""
+    tool, a, r = call.get("tool"), call.get("args") or {}, call.get("result") or {}
+    name = "independent recomputation of the hypothetical figures"
+    if tool == "scenario_service":
+        st = (r.get("verification") or {}).get("status")
+        if st == "verified":
+            return "verified", [{"check": name, "ok": True, "line": "_Verification: ✓ the what-if arithmetic was "
+                                 "recomputed independently by the What-If service's separate check and matches._",
+                                 "detail": "the What-If service recomputed every output a second way and it matches"}]
+        if st == "failed":
+            return "failed", [{"check": name, "ok": False, "detail": "the What-If service's independent check failed"}]
+        return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified (the "
+                                                f"What-If service's own check reports: {st or 'no result'})"}]
+    if _scope_select(scope):
+        return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified (a "
+                                                "scenario on a subset of the records is not recomputed here)"}]
+    changes = a.get("changes") or [{"column": a.get("column"), "change_pct": a.get("change_pct")}]
+    rows = {c["column"]: c for c in (r.get("changes") or [])} if tool == "multi_column_change" else {
+        a.get("column"): {"observed": (r.get("observed") or {}).get("total"),
+                          "hypothetical": (r.get("hypothetical") or {}).get("total")}}
+    bad, want = [], {}
+    for ch in changes:
+        col = ch.get("column")
+        if col not in df.columns or col not in rows:
+            return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified "
+                                                    f"(the result has no figure for {col})"}]
+        x = pd.to_numeric(df[col], errors="coerce")
+        x = x[np.isfinite(x)]
+        base = float(x.sum())
+        if ch.get("change_pct") is not None:
+            hyp = base * (1 + float(ch["change_pct"]) / 100)
+        elif ch.get("scope") == "each":
+            hyp = base + float(ch["absolute"]) * len(x)
+        else:
+            hyp = base + float(ch["absolute"])
+        want[col] = (base, hyp)
+        for what, got, exp in (("observed", rows[col].get("observed"), base), ("hypothetical", rows[col].get("hypothetical"), hyp)):
+            if got is None or not math.isclose(float(got), exp, rel_tol=1e-9, abs_tol=1e-6):
+                bad.append(f"{what} total of {col}: shown {got}, recomputed {exp:.6g}")
+    dv = r.get("derived")
+    if dv:
+        m = re.match(r"profit = total (.+) − total (.+?);", dv.get("formula", ""))
+        if m:
+            rev, cost = m.group(1), m.group(2)
+            base_of = lambda c: float(pd.to_numeric(df[c], errors="coerce").replace([np.inf, -np.inf], np.nan).sum())
+            r0, c0 = want.get(rev, (base_of(rev), base_of(rev))), want.get(cost, (base_of(cost), base_of(cost)))
+            for what, exp in (("observed", r0[0] - c0[0]), ("hypothetical", r0[1] - c0[1])):
+                got = (dv.get("profit") or {}).get(what)
+                if got is None or not math.isclose(float(got), exp, rel_tol=1e-9, abs_tol=1e-6):
+                    bad.append(f"{what} profit: shown {got}, recomputed {exp:.6g}")
+    if bad:
+        return "failed", [{"check": name, "ok": False, "detail": "; ".join(bad)}]
+    return "verified", [{"check": name, "ok": True, "line": "_Verification: ✓ the observed and hypothetical totals"
+                         + (" and the recomputed profit" if dv else "") + " were recomputed independently with pandas "
+                         "from your data and the stated changes, and match._",
+                         "detail": "totals recomputed with pandas from the records and the stated changes"}]
+
+
 def _tool_claim(call: dict, scope: dict | None) -> dict:
     tool, a, r = call.get("tool"), call.get("args") or {}, call.get("result") or {}
+    if tool in _SCENARIO_TOOLS:
+        return {"scenario": call}
     pol = {"valid": True, "duplicates": "keep"}               # the one validity policy (scope.valid_records)
     if tool == "compute_metric" and a.get("aggregation") in _AGG:
         sel = _select_from_filters(a.get("filters"))
@@ -447,7 +514,9 @@ def _calc_claim(memory: dict) -> dict:
     own = [e for e in spec.get("exclude") or [] if not re.search(r"duplicate\(\)|<\s*0\b|isnull\(|hours_between",
                                                                   e.get("where", ""))]
     if own and not all(e.get("scope") for e in own):
-        return {"unverifiable": "a condition of the calculation's own (" + "; ".join(e.get("where", "") for e in own)[:80] + ")", "requirements": reqs}
+        return {"unverifiable": "a condition of the calculation's own: records where " + "; ".join(e.get("where", "")
+                                                                                                    for e in own)[:80]
+                + " were left out", "requirements": reqs}
     aggs = spec.get("aggregate") or {}
     prim = (lc.get("meta") or {}).get("primary")
     if prim and prim not in aggs:
@@ -615,7 +684,7 @@ def _measure_mismatch(req, ok_calls: list, out: dict, memory: dict, df: pd.DataF
     groups = set()
     for c in ok_calls:
         a, r = c.get("args") or {}, c.get("result") or {}
-        groups |= {a.get("group_by"), a.get("group"), r.get("group"), r.get("group_by")} - {None}
+        groups |= {a.get("group_by"), a.get("group"), a.get("per"), r.get("group"), r.get("group_by")} - {None}
     if any(c.get("tool") == "calculator" for c in ok_calls):
         groups.add(((memory.get("last_calc") or {}).get("spec") or {}).get("group_by"))
     groups.discard(None)
@@ -674,8 +743,9 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
                                                 "ok": False, "detail": "; ".join(stated)}]}
     if out.get("plan_source") in ("metric", "model_calc", "refine"):
         claims = [_calc_claim(memory)]
-    elif ok_calls[0].get("tool") in ("correlation", "rank_groups", "understand", "bands", "describe_column",
-                                     "compare_groups") \
+    elif (ok_calls[0].get("tool") in ("correlation", "rank_groups", "understand", "bands", "describe_column", "compare_groups")
+          or (ok_calls[0].get("tool") == "compute_metric"
+              and ((ok_calls[0].get("result") or {}).get("per") or (ok_calls[0].get("result") or {}).get("groups")))) \
             and _directly_checkable(ok_calls[0], df) and not (ok_calls[0].get("args") or {}).get("filters"):
         claims = [{"direct": ok_calls[0]}] + [
             {"unverifiable": f"a supporting analysis ({c.get('tool')}) shown with the headline"} for c in ok_calls[1:]]
@@ -704,6 +774,11 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
                                "detail": f"the question asks for {how}" + (f" by {req.group}" if req.group else "")
                                          + f", but the answer is a {cl['other_analysis'].replace('_', ' ')} result"})
                 continue
+        if "scenario" in cl:
+            st_, ch_ = _check_scenario(cl["scenario"], df, scope)
+            statuses.append(st_)
+            checks += ch_
+            continue
         if "direct" in cl:
             st_, ch_ = _direct_check(cl["direct"], df, scope)
             statuses.append(st_)
@@ -728,11 +803,53 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
     return {"status": status, "checks": checks}
 
 
+_GROUP_AGGS = {"sum", "avg", "mean", "median", "min", "max", "count", "count_distinct", "std", "var"}
+
+
+def _check_grouped_metric(r: dict, d: pd.DataFrame, same) -> tuple[str, list[dict]]:
+    """A per-group total, average, count ... recomputed with plain pandas from the records: every group shown (its value
+    and its record count), how many groups there are, and which one leads."""
+    agg, col, by = r["aggregation"], r.get("column"), r["group_by"]
+    d = d[d[by].notna()]
+    keys = d[by].astype(str)
+    if col and agg not in ("count", "count_distinct"):
+        x = pd.to_numeric(d[col], errors="coerce")
+    out = []
+
+    def want(mask):
+        if agg == "count":
+            return int(d.loc[mask, col].notna().sum()) if col else int(mask.sum())
+        if agg == "count_distinct":
+            return int(d.loc[mask, col].nunique())
+        v = x[mask].dropna()
+        if not len(v):
+            return None
+        return float({"sum": v.sum(), "avg": v.mean(), "mean": v.mean(), "median": v.median(), "min": v.min(),
+                      "max": v.max(), "std": v.std(ddof=1) if len(v) > 1 else float("nan"),
+                      "var": v.var(ddof=1) if len(v) > 1 else float("nan")}[agg])
+    for g in r["groups"]:
+        m = (keys == str(g["group"])).to_numpy()
+        got = want(m)
+        ok = (got is None and g.get("value") is None) or (got is not None and g.get("value") is not None and same(g["value"], got, 1e-9))
+        out.append({"check": f"independent recomputation: {agg} for {by} = {g['group']}", "ok": ok,
+                    "detail": f"{g['group']}: shown {g.get('value')}, recomputed {got}"})
+    if r.get("groups_total") is not None:
+        n = int(keys.nunique())
+        out.append({"check": f"independent recomputation: number of {by} values", "ok": n == r["groups_total"],
+                    "detail": f"{by} values: shown {r['groups_total']}, recomputed {n}"})
+    return ("verified" if all(c["ok"] for c in out) else "failed"), out
+
+
 def _directly_checkable(call: dict, df: pd.DataFrame) -> bool:
     """The result names the columns its figures came from, and they are in the data."""
     r, t = call.get("result") or {}, call.get("tool")
     need = {"correlation": ("x", "y"), "rank_groups": ("group", "measure"), "bands": ("column",),
             "describe_column": ("column",), "understand": (), "compare_groups": ("outcome", "group")}.get(t)
+    if t == "compute_metric" and r.get("per") and r.get("column") in df.columns and r["per"] in df.columns:
+        return True
+    if t == "compute_metric" and r.get("groups") and r.get("group_by") in df.columns and r.get("aggregation") in _GROUP_AGGS \
+            and (r.get("column") in df.columns or (not r.get("column") and r["aggregation"] == "count")):
+        return True
     if need is None or not r:
         return False
     return all(r.get(k) in df.columns for k in need) and (t != "understand" or "rows" in r)
@@ -760,6 +877,13 @@ def _direct_check(call: dict, df: pd.DataFrame, scope: dict | None) -> tuple[str
 
     def same(a, b, tol=1e-9):
         return a is not None and b is not None and math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=tol)
+    if call["tool"] == "compute_metric" and r.get("per"):
+        from app.analyst import per_entity
+        out = per_entity.recompute(possible(d, r["column"]), r)
+        return ("verified" if all(c["ok"] for c in out) else "failed"), out
+    if call["tool"] == "compute_metric":
+        return _check_grouped_metric(r, d if not r.get("column") or r["aggregation"] in ("count", "count_distinct")
+                                     else possible(d, r["column"]), same)
     if call["tool"] == "understand":
         # a profile of the table: its record, column, missing-cell and duplicate counts, recomputed
         for label, shown, want in (("records", r.get("rows"), len(d)), ("columns", r.get("columns"), d.shape[1]),
@@ -872,6 +996,11 @@ def _check_group_comparison(r: dict, d: pd.DataFrame, same) -> tuple[str, list[d
         vals = pd.to_numeric(data[y], errors="coerce")
         groups = {str(k): vals.loc[v.index].dropna().to_numpy(dtype=float)
                   for k, v in data.groupby(data[g].astype(str), sort=True)}
+        # the test is recomputed over the groups the answer compares ("public and private" of 17 company types);
+        # every group's figures are still recomputed from the records
+        shown = [str(row["group"]) for row in r["summary"]]
+        if shown and set(shown) <= set(groups):
+            groups = {k: groups[k] for k in groups if k in shown}
         for row in r["summary"]:
             x = groups.get(str(row["group"]))
             if x is None:

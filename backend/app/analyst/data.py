@@ -15,12 +15,13 @@ def load_table(path: str) -> pd.DataFrame:
     stored as text are detected, not assumed (files stored before uploads were normalised still read correctly).
     The read report is kept in df.attrs["ingestion"]. Columns that look like dates are parsed."""
     from app import ingest
+    from app.dates import parse_dates
     df, report = ingest.read_table(path)
     df.attrs["ingestion"] = report
     df.columns = [str(c).strip() for c in df.columns]
     for c in df.columns:
         if df[c].dtype == object and re.search(r"date|month|week|period|time", c, re.I):
-            parsed = pd.to_datetime(df[c], errors="coerce")
+            parsed = parse_dates(df[c])
             if parsed.notna().mean() > 0.9:
                 df[c] = parsed
     # one shared reading of the columns (row index set aside, shifted rows realigned, "26.3k" counts read as numbers)
@@ -86,6 +87,10 @@ ROLE_PATTERNS: dict[str, list[str]] = {
                     r"customers", r"signups?|orders?|purchases?"],
     "repeat": [r"repeat|returning|retained|retention"],
 }
+# Every ROLE_PATTERNS role is summed as a total (spend, revenue, conversions...). A column whose name says it is a rate,
+# share, per-unit figure or average ("conversion_rate", "cost_per_visitor", "avg_revenue") is not one: summing it would
+# turn 200 daily rates into "6.9 orders". Such a column never fills a summed role.
+_NOT_A_TOTAL = re.compile(r"(?:^|_)(?:rate|rates|ratio|pct|percent|percentage|share|per|avg|average|mean)(?:_|$)")
 GROUP_PATTERNS: dict[str, list[str]] = {
     "area": [r"area", r"region", r"city|market|territory|zone", r"state|country|location"],
     "campaign": [r"campaign", r"channel", r"source|medium|ad_?group"],
@@ -105,7 +110,8 @@ def business_roles(df: pd.DataFrame) -> dict:
 
     def pick(role: str, patterns: list[str], pool: list[str]) -> None:
         for pat in patterns:
-            hits = [c for c in pool if re.search(rf"(?:^|_)(?:{pat})(?:_|$)", _words(c)) and c not in roles.values()]
+            hits = [c for c in pool if re.search(rf"(?:^|_)(?:{pat})(?:_|$)", _words(c)) and c not in roles.values()
+                    and not (role in ROLE_PATTERNS and _NOT_A_TOTAL.search(_words(c)))]
             if len(hits) == 1:
                 roles[role] = hits[0]
                 evidence[role] = f"column name '{hits[0]}' matches '{pat.split('|')[0]}'"

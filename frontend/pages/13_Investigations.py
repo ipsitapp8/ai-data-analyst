@@ -76,23 +76,25 @@ if step == STEPS[0]:
         time_cols = [c["name"] for c in cols if c.get("kind") == "datetime"]
         numeric = [c["name"] for c in cols if c.get("kind") == "numeric"]
         categorical = [c["name"] for c in cols if c.get("kind") == "categorical"]
-        if not time_cols:
-            st.warning("This dataset has no date column, so two periods cannot be compared.")
-            st.caption("A root-cause investigation compares a metric between two periods. Upload a version of this dataset "
-                       "with a date column (order date, event date) to use it.")
-        elif not numeric:
-            st.warning("This dataset has no numeric column, so there is no metric whose change could be measured.")
+        if not cols:
+            st.warning("This dataset has no columns, so there is nothing to investigate.")
         else:
-            if not categorical:
+            if not time_cols:
+                st.info("This dataset has no date column, so no two periods can be compared. Questions about what is "
+                        "associated with a column, or how groups differ, are still answered from the data as it is.")
+            elif not categorical:
                 st.info("This dataset has no categorical column (region, product, channel). The change can be measured and "
                         "tested, but not located in any segment.")
             why = st.text_area("What do you want to understand?", key="inv_question", height=110,
                                placeholder="Why did revenue drop in the last two months?")
             st.caption("Name a numeric column and, if you like, a period: “last month”, “the last 14 days”, “in March”. "
                        "Periods are read against the dataset's own dates.")
-            first, second = numeric[0].replace("_", " "), (numeric[1] if len(numeric) > 1 else numeric[0]).replace("_", " ")
-            examples = [f"Why did {first} drop in the last two months?", f"What changed in {first} last month?",
-                        f"Why did {second} move recently?"]
+            named = numeric or [c["name"] for c in cols]
+            first, second = named[0].replace("_", " "), (named[1] if len(named) > 1 else named[0]).replace("_", " ")
+            examples = ([f"Why did {first} drop in the last two months?", f"What changed in {first} last month?",
+                         f"Why did {second} move recently?"] if time_cols else
+                        [f"What is associated with {first}?", f"Why is {first} higher for some records than others?",
+                         f"What explains differences in {second}?"])
             for i, (box, text) in enumerate(zip(st.columns(3), examples)):
                 box.button(text, key=f"iv_ex_{i}", on_click=_use_example, args=(text,), use_container_width=True)
             too_short = len((why or "").strip()) < 8
@@ -120,48 +122,49 @@ if step == STEPS[0]:
                     st.error(str(e))
 
             st.write("")
-            with st.expander("Or define the metric yourself (no model)"):
-                usable = [m for m in metrics if m.get("dataset_id") in (None, ds["id"])]
-                source = st.radio("Metric", ["A column", "An approved metric", "A formula"], horizontal=True, key="inv_src")
-                formula, label = "", ""
-                if source == "A column" and numeric:
-                    ca, cc = st.columns(2)
-                    agg = ca.selectbox("Aggregation", ["sum", "avg", "count", "median"], key="inv_agg")
-                    col = cc.selectbox("Column", numeric, key="inv_col")
-                    formula, label = f'{agg}("{col}")', f"{agg.title()} of {col}"
-                elif source == "An approved metric":
-                    if usable:
-                        m = st.selectbox("Approved metric", usable, format_func=lambda m: f"{m['name']} = {m['formula']}", key="inv_metric")
-                        formula, label = m["formula"], m["name"]
+            if time_cols and numeric:
+                with st.expander("Or define the metric yourself (no model)"):
+                    usable = [m for m in metrics if m.get("dataset_id") in (None, ds["id"])]
+                    source = st.radio("Metric", ["A column", "An approved metric", "A formula"], horizontal=True, key="inv_src")
+                    formula, label = "", ""
+                    if source == "A column" and numeric:
+                        ca, cc = st.columns(2)
+                        agg = ca.selectbox("Aggregation", ["sum", "avg", "count", "median"], key="inv_agg")
+                        col = cc.selectbox("Column", numeric, key="inv_col")
+                        formula, label = f'{agg}("{col}")', f"{agg.title()} of {col}"
+                    elif source == "An approved metric":
+                        if usable:
+                            m = st.selectbox("Approved metric", usable, format_func=lambda m: f"{m['name']} = {m['formula']}", key="inv_metric")
+                            formula, label = m["formula"], m["name"]
+                        else:
+                            st.caption("No approved metric applies to this dataset. Define one on the Semantic layer page.")
                     else:
-                        st.caption("No approved metric applies to this dataset. Define one on the Semantic layer page.")
-                else:
-                    formula = st.text_input("Formula", placeholder="sum(revenue) / sum(units)", key="inv_formula")
-                    label = st.text_input("Label", key="inv_label")
-                c1, c2 = st.columns(2)
-                with c1:
-                    time_col = st.selectbox("Date column", time_cols, key="inv_time")
-                with c2:
-                    dims = st.multiselect("Dimensions to examine (empty = automatic)", categorical, key="inv_dims")
-                manual = st.checkbox("Choose the two periods myself (otherwise the time range is split at its midpoint)", key="inv_manual")
-                pa = pb = None
-                if manual:
-                    p1, p2, p3, p4 = st.columns(4)
-                    a0 = p1.date_input("Earlier period: from", key="inv_a0")
-                    a1 = p2.date_input("Earlier period: before", key="inv_a1")
-                    b0 = p3.date_input("Later period: from", key="inv_b0")
-                    b1 = p4.date_input("Later period: to", key="inv_b1")
-                    pa, pb = [a0.isoformat(), a1.isoformat()], [b0.isoformat(), b1.isoformat()]
-                if st.button("Investigate  →", type="primary", key="inv_go", disabled=not formula):
-                    try:
-                        out = create_investigation({"dataset_id": ds["id"], "formula": formula, "label": label,
-                                                    "time_column": time_col, "dimensions": dims or None,
-                                                    "period_a": pa, "period_b": pb})
-                        st.session_state["active_question_id"] = out["question_id"]
-                        st.session_state["investigation_id"] = out["investigation_id"]
-                        st.switch_page("pages/3_Analyses.py")
-                    except ApiError as e:
-                        st.error(str(e))
+                        formula = st.text_input("Formula", placeholder="sum(revenue) / sum(units)", key="inv_formula")
+                        label = st.text_input("Label", key="inv_label")
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        time_col = st.selectbox("Date column", time_cols, key="inv_time")
+                    with c2:
+                        dims = st.multiselect("Dimensions to examine (empty = automatic)", categorical, key="inv_dims")
+                    manual = st.checkbox("Choose the two periods myself (otherwise the time range is split at its midpoint)", key="inv_manual")
+                    pa = pb = None
+                    if manual:
+                        p1, p2, p3, p4 = st.columns(4)
+                        a0 = p1.date_input("Earlier period: from", key="inv_a0")
+                        a1 = p2.date_input("Earlier period: before", key="inv_a1")
+                        b0 = p3.date_input("Later period: from", key="inv_b0")
+                        b1 = p4.date_input("Later period: to", key="inv_b1")
+                        pa, pb = [a0.isoformat(), a1.isoformat()], [b0.isoformat(), b1.isoformat()]
+                    if st.button("Investigate  →", type="primary", key="inv_go", disabled=not formula):
+                        try:
+                            out = create_investigation({"dataset_id": ds["id"], "formula": formula, "label": label,
+                                                        "time_column": time_col, "dimensions": dims or None,
+                                                        "period_a": pa, "period_b": pb})
+                            st.session_state["active_question_id"] = out["question_id"]
+                            st.session_state["investigation_id"] = out["investigation_id"]
+                            st.switch_page("pages/3_Analyses.py")
+                        except ApiError as e:
+                            st.error(str(e))
     st.caption("Asking a “why did … change?” question on the Analyses page starts an investigation automatically.")
     st.stop()
 
@@ -600,6 +603,12 @@ if not report or report.get("error"):
 
 # The AI route was asked for but could not finish: said once, before the deterministic result.
 fallback_explained = _fallback_section(inv)
+_ai = inv.get("ai") or {}
+if _ai.get("used_model"):
+    _names = ", ".join(f"{p['provider']} ({p['model']}): {p['calls'] - p['failed_calls']} answered"
+                       + (f", {p['failed_calls']} unusable" if p["failed_calls"] else "")
+                       + (", as the backup" if p.get("as_fallback") else "") for p in _ai["providers"])
+    st.caption(f"AI model used for this investigation: {_names}. Every figure is computed from your data, not by the model.")
 
 FINDINGS, EVIDENCE = step == STEPS[1], step == STEPS[2]
 

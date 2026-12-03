@@ -839,6 +839,7 @@ def page_setup(title: str, sidebar: bool = True, public: bool = False) -> None:
         page_title=f"{title} · SILT",
         page_icon="▤",
         layout="wide",
+        # "auto" keeps the menu open on a desktop and closed on a phone, where an open menu covers the page
         initial_sidebar_state="auto" if sidebar else "collapsed",
     )
     if public:
@@ -1286,6 +1287,20 @@ def require_active_team(title: str = "") -> None:
     st.stop()
 
 
+def short_question(text: str, limit: int = 120) -> tuple[str, bool]:
+    """A long question shortened for a heading: markdown marks removed, its first sentence when that fits, otherwise cut
+    at a word boundary. Returns (short text, whether anything was left out) so the caller can offer the full question."""
+    import re as _re  # noqa: PLC0415
+    plain = _re.sub(r"\s+", " ", _re.sub(r"(\*\*|__|`|^#+\s*)", "", text or "", flags=_re.M)).strip()
+    if len(plain) <= limit:
+        return plain, False
+    first = _re.match(r"(.+?[.?!])(?=\s)", plain)
+    if first and len(first.group(1)) <= limit:
+        return first.group(1), True
+    cut = plain[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–(")
+    return cut + "…", True
+
+
 def page_header(title: str, subtitle: str = "") -> None:
     sub = f'<div class="ds-page-sub">{esc(subtitle)}</div>' if subtitle else ""
     html(f'<div class="ds-page-title">{esc(title)}</div>{sub}')
@@ -1379,6 +1394,45 @@ def _rejections_html(rejections: list[dict]) -> str:
     return "".join(parts)
 
 
+def status_breakdown(dash: dict) -> dict:
+    """Each kind of claim reported on its own, from the API response: figures (KPIs), charts, the narrative, and the
+    plan as a whole. One number never stands in for the others: a verified figure stays verified in an incomplete
+    analysis, and a narrative that no AI wrote says so without lowering a figure."""
+    by_type = (dash.get("evidence_summary") or {}).get("by_type") or {}
+
+    def line(kind: str) -> dict | None:
+        row = by_type.get(kind)
+        return {"claims": row["claims"], "verified": row.get("verified", 0),
+                "with_caveats": row.get("verified_with_caveats", 0), "unverified": row.get("unverified", 0)} if row else None
+
+    plan = dash.get("analysis_completeness") or {}
+    return {"figures": line("kpi"), "charts": line("chart"),
+            "ai_narrative": dash.get("ai_narrative") or "available",
+            "narrative": dash.get("narrative_evidence_status"),
+            "analysis": ({"planned": plan.get("planned", 0), "computed": plan.get("computed", 0),
+                          "complete": bool(plan.get("complete")), "missing": plan.get("missing") or []} if plan else None)}
+
+
+def status_breakdown_lines(dash: dict) -> list[str]:
+    b = status_breakdown(dash)
+    out = []
+    if b["figures"]:
+        f = b["figures"]
+        out.append(f"Figures: {f['verified']} of {f['claims']} fully verified"
+                   + (f", {f['with_caveats']} with caveats" if f["with_caveats"] else "")
+                   + (f", {f['unverified']} not verified" if f["unverified"] else ""))
+    if b["charts"]:
+        c = b["charts"]
+        out.append(f"Charts: {c['verified'] + c['with_caveats']} of {c['claims']} verified")
+    out.append("Narrative: AI narrative unavailable; the summary restates computed figures"
+               if b["ai_narrative"] == "unavailable" else "Narrative: written by AI and checked against the computed results")
+    if b["analysis"]:
+        a = b["analysis"]
+        out.append("Analysis: complete" if a["complete"] else
+                   f"Analysis: INCOMPLETE - {a['computed']} of {a['planned']} planned steps computed")
+    return out
+
+
 def render_verdict_banner(dash: dict) -> None:
     """Full-width trust banner; call before any KPI. Amber/red expand inline to
     the Critic's actual rejection reasoning."""
@@ -1389,10 +1443,13 @@ def render_verdict_banner(dash: dict) -> None:
         return
     summary = dash.get("evidence_summary") or {}
     not_full = summary.get("verified_with_caveats", 0) + summary.get("unverified", 0)
+    plan = status_breakdown(dash)["analysis"]
     if state == "VERIFIED_WITH_CAVEATS":
         cls, icon = "ds-verdict-warn", "⚠"
         n = dash.get("flagged_count", 0)
-        if n:
+        if plan and not plan["complete"]:
+            title = f"Incomplete — {plan['computed']} of {plan['planned']} planned steps computed"
+        elif n:
             title = f"Verified with caveats — {n} item(s) flagged"
         elif not_full:
             title = f"Verified with caveats — {not_full} of {summary.get('claims', not_full)} claims not fully verified"
@@ -1400,7 +1457,8 @@ def render_verdict_banner(dash: dict) -> None:
             title = "Verified with caveats"
     else:
         cls, icon = "ds-verdict-bad", "⛔"
-        title = "Unverified — verification could not confirm this analysis"
+        title = ("Incomplete and unverified — " + f"{plan['computed']} of {plan['planned']} planned steps computed"
+                 if plan and not plan["complete"] else "Unverified — verification could not confirm this analysis")
     body = _rejections_html(rejections) or esc(dash.get("verification_summary") or "No reasoning was recorded.")
     html(
         f'<details class="ds-verdict {cls}"><summary><span>{icon}</span><span>{esc(title)}</span>'

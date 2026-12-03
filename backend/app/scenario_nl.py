@@ -159,9 +159,11 @@ def _unsupported(why: str) -> dict:
 
 
 _AMOUNT = [
-    ("pp", re.compile(r"(\d+(?:\.\d+)?)\s*pp\b")),
-    ("pct", re.compile(r"(\d+(?:\.\d+)?)%")),
+    ("pp", re.compile(r"(-?\d+(?:\.\d+)?)\s*pp\b")),
+    ("pct", re.compile(r"(-?\d+(?:\.\d+)?)%")),
 ]
+_MULTIPLE = [(re.compile(r"\bdoubl\w*|\btwice\b"), 100.0), (re.compile(r"\btripl\w*|\bthree times\b"), 200.0),
+             (re.compile(r"\bhalv\w*|\bhalf\b|\bby half\b"), -50.0)]
 
 
 def _direction(clause: str) -> int:
@@ -173,15 +175,46 @@ def _direction(clause: str) -> int:
 
 
 def _amount(clause: str) -> dict | None:
-    """The change a clause asks for: {'kind': pct|pp|abs|set, 'value': signed number}, or None."""
+    """The change a clause asks for: {'kind': pct|pp|abs|set|conflict, 'value': signed number}, or None.
+
+    "by 10%" is a relative change, "by 10 points" a change in percentage points, "by 10" an absolute change and "to 10"
+    (with or without "increase") the new value itself: four different operations. A number written with a minus sign
+    against the direction word ("increase by -10%") is contradictory and is asked about, never resolved silently."""
     sign = _direction(clause)
-    m = re.search(r"\b(?:to|at|equals?|=)\s*(\d+(?:\.\d+)?)\s*(%?)", clause)
-    if m and not sign:
-        return {"kind": "set", "value": float(m.group(1)), "unsigned": float(m.group(1)), "explicit_direction": False}
+    has_by = re.search(r"\bby\s*-?\d", clause)
+    # "10% twice", "10% again", "2 points 3 times": one change repeated -- read before "N times" is taken as a multiple
+    has_unit = re.search(r"\d\s*%|\d\s*pp\b", clause)
+    rep = re.search(r"\btwice\b|\bagain\b|\bonce more\b|\b(?:a )?second time\b|(?<![\d.])(\d+)\s*(?:times|x)\b", clause)
+    if has_unit and rep:
+        times = int(rep.group(1)) if rep.group(1) else 2
+        inner = _amount(clause[:rep.start()] + clause[rep.end():])
+        if inner and inner["kind"] in ("pct", "pp") and times >= 2:
+            return {**inner, "kind": "repeat", "unit_kind": inner["kind"], "times": times}
+    # "grows 2x", "3 times", "1.5-fold": the new value is that multiple of the current one
+    mult = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:x|×|times|-?fold)\b", clause)
+    if mult and not has_unit:
+        f = float(mult.group(1))
+        if sign < 0 or f <= 0:
+            # "cut by 2x" (to a half? by 200%?) and a zero multiple have no single reading: asked
+            return {"kind": "unclear_multiple", "value": f, "unsigned": f, "explicit_direction": bool(sign)}
+        return {"kind": "pct", "value": (f - 1) * 100, "unsigned": abs(f - 1) * 100, "explicit_direction": True,
+                "multiple": True, "factor": f}
+    m = re.search(r"\b(?<!up )(?:to|at|equals?|=)\s*(\d+(?:\.\d+)?)(?![\d.]*\s*(?:\*|\^|\*\*|e\d))\s*(%?)", clause)
+    if m and (not sign or not has_by):
+        # "conversion rises to 5%", "increase volume to 1500": the value it becomes, whatever the verb
+        return {"kind": "set", "value": float(m.group(1)), "unsigned": float(m.group(1)), "explicit_direction": False,
+                "percent_sign": bool(m.group(2))}
     for kind, rx in _AMOUNT:
         m = rx.search(clause)
         if m:
-            return {"kind": kind, "value": float(m.group(1)) * (sign or 1), "unsigned": float(m.group(1)), "explicit_direction": bool(sign)}
+            v = float(m.group(1))
+            if v < 0 and sign != 0:                           # a minus sign plus a direction word: contradictory
+                return {"kind": "conflict", "value": v, "unsigned": abs(v), "explicit_direction": True}
+            return {"kind": kind, "value": v * (sign or 1), "unsigned": abs(v), "explicit_direction": bool(sign)}
+    if not re.search(r"\d", clause):
+        for rx, pct in _MULTIPLE:
+            if rx.search(clause):
+                return {"kind": "pct", "value": pct, "unsigned": abs(pct), "explicit_direction": True, "multiple": True}
     m = re.search(r"\b(?:to|at|=|equals?)\s*(\d+(?:\.\d+)?)", clause)
     if m and (re.search(rf"\b(?:{SET_WORDS})\b|\bto\b", clause)) and not sign:
         return {"kind": "set", "value": float(m.group(1)), "unsigned": float(m.group(1)), "explicit_direction": False}
@@ -195,27 +228,68 @@ def _amount(clause: str) -> dict | None:
     return None
 
 
+def repeat_question(label: str, pct: float, times: int) -> str:
+    """The question for a percentage change stated as repeated ("up 10% twice"): applied one after another it compounds,
+    added together it does not, and the two differ -- so both are shown and the user chooses."""
+    compound = ((1 + pct / 100) ** times - 1) * 100
+    return (f"{label} changes by {pct:+g}% {times} times. One after another that compounds to {compound:+.4g}% in total "
+            f"(×{(1 + pct / 100) ** times:.4g}); added together it is {pct * times:+g}%. Which do you mean?")
+
+
 def _adjustment(amount: dict, rule: dict, label: str) -> tuple[dict | None, str | None]:
-    """An adjustment for an input from a parsed amount, with the user-facing wording of what it means."""
+    """An adjustment for an input from a parsed amount, with the user-facing wording of what it means. (None, text)
+    when the amount cannot be applied: the text is the question to ask (it ends with '?') or the reason."""
     kind, v = amount["kind"], amount["value"]
     rate = _is_rate(rule)
+    if kind == "repeat":
+        n, unit = amount["times"], amount["unit_kind"]
+        if unit == "pp" and rate:
+            # points add up: 2 points three times is 6 points, with nothing to choose between
+            return {"type": "abs", "value": v * n / 100}, (f"{label}: {'up' if v >= 0 else 'down'} {abs(v):g} percentage "
+                                                           f"points {n} times = {abs(v) * n:g} points")
+        return None, repeat_question(label, v, n)
+    if kind == "unclear_multiple":
+        return None, (f"“{amount['value']:g}x” for {label.lower()} has more than one reading. Do you mean it becomes "
+                      f"{amount['value']:g} times its current value, or a fraction of it (for example “halves” or "
+                      f"“down 50%”)?")
+    if kind == "conflict":
+        return None, (f"The sentence says {label.lower()} should rise or fall by {v:g}% — a negative change in the same "
+                      f"direction as the verb. Should {label.lower()} go up or down by {abs(v):g}%?")
     if kind == "pct":
         if v <= -100:
             return None, f"{label} cannot fall by {abs(v):g}% or more"
+        if rate:
+            # a % of a rate is relative to its current value (3% up 10% = 3.3%), not percentage points
+            return {"type": "pct", "value": v}, (f"{label}: {'up' if v >= 0 else 'down'} {abs(v):g}% of its current value "
+                                                 f"(relative; say “{abs(v):g} percentage points” to add {abs(v):g} points)")
         return {"type": "pct", "value": v}, f"{label}: {'up' if v >= 0 else 'down'} {abs(v):g}%"
     if kind == "pp":
         if not rate:
             return {"type": "pct", "value": v}, f"{label}: {'up' if v >= 0 else 'down'} {abs(v):g}% (percentage points apply to rates; {label.lower()} is not one, so this is a % change)"
         return {"type": "abs", "value": v / 100}, f"{label}: {'up' if v >= 0 else 'down'} {abs(v):g} percentage points"
     if kind == "abs":
+        if rate and abs(v) >= 1:
+            # "conversion improves by 2" on a 0-1 rate: 2 points, 2% of its value, or a typo -- asked, never applied as +2.0
+            return None, (f"{label} is a rate between 0 and 1. Do you mean {abs(v):g} percentage points, or {abs(v):g}% of "
+                          f"its current value?")
         return {"type": "abs", "value": v}, f"{label}: {'up' if v >= 0 else 'down'} by {abs(v):,.10g}"
-    value = v / 100 if rate and v > 1 else v      # "conversion to 5" on a 0-1 rate is read as 5%
-    return {"type": "set", "value": value}, f"{label}: set to {value:,.10g}"
+    # "conversion to 5" or "to 5%" on a 0-1 rate is 5%; "to 0.5%" is 0.005 -- a written % sign always means per cent
+    value = v / 100 if rate and (amount.get("percent_sign") or v > 1) else v
+    return {"type": "set", "value": value}, (f"{label}: set to {value * 100:,.10g}%" if rate else f"{label}: set to {value:,.10g}")
 
 
 def _split_clauses(text: str) -> list[str]:
     parts = re.split(r"\b(?:and then|but|then|while|plus|as well as)\b|[;,]|\band\b(?=\s+(?:also\s+)?(?:" + UP_WORDS + "|" + DOWN_WORDS + "|" + SET_WORDS + r")\b)", text)
-    return [p.strip() for p in parts if p and p.strip()]
+    out = []
+    for p in (p.strip() for p in parts if p and p.strip()):
+        # "price increases by 10 and unit cost increases by 5%": each side states its own change -- two clauses. "price
+        # and volume by 10%" stays one clause: the amount belongs to both.
+        pieces = [x.strip() for x in re.split(r"\band\b", p) if x.strip()]
+        if len(pieces) > 1 and all(re.search(r"\d", x) for x in pieces):
+            out += pieces
+        else:
+            out.append(p)
+    return out
 
 
 def _clauses_to_adjustments(text: str, index: Index) -> tuple[dict, list[str], dict | None]:
@@ -223,15 +297,29 @@ def _clauses_to_adjustments(text: str, index: Index) -> tuple[dict, list[str], d
     spec = index.spec
     adjustments: dict[str, dict] = {}
     notes: list[str] = []
-    clauses = _split_clauses(text)
+    clauses, verb = [], None
+    for c in _split_clauses(text):
+        # "increase price by 10% and volume by 500": the verb of the first clause carries over to the next one, which
+        # states an amount but no direction of its own
+        d = _direction(c)
+        if d:
+            verb = "increase" if d > 0 else "decrease"
+        elif verb and re.search(r"\bby\s*\d", c):
+            c = f"{verb} {c}"
+        clauses.append(c)
     amounts = [_amount(c) for c in clauses]
     for i, c in enumerate(clauses):                           # "increase price and volume by 10%": the amount belongs to both
         if amounts[i] is None and index.find(c, index.inputs):
             nxt = next((a for a in amounts[i + 1:] if a), None)
             if nxt and not _direction(c) and re.search(r"\band\b", text):
                 amounts[i] = nxt
+    last: list | None = None
     for c, amount in zip(clauses, amounts):
         found = index.find(c, index.inputs)
+        if not found and amount and last and not re.search(r"[a-z]{3,}", re.sub(r"\b(?:by|to|of|the|it|again|also|then)\b",
+                                                                                "", _noun(c).lower())):
+            found = last           # "price up 10% and down 5%": a clause naming nothing else is about the same input
+        last = found if len({f[0] for f in found}) == 1 else None
         if re.search(UNCHANGED, c) and found:
             notes.append(f"{spec['inputs'][found[0][0]]['label']}: left unchanged")
             continue
@@ -253,7 +341,18 @@ def _clauses_to_adjustments(text: str, index: Index) -> tuple[dict, list[str], d
         for k in keys:
             adj, note = _adjustment(amount, spec["inputs"][k], spec["inputs"][k]["label"])
             if adj is None:
-                return {}, notes, {"question": note + ". Choose a smaller change.", "missing": "amount", "options": []}
+                return {}, notes, {"question": note if note.endswith("?") else note + ". Choose a smaller change.",
+                                   "missing": "amount", "options": [], "input": k}
+            if k in adjustments:
+                label = spec["inputs"][k]["label"]
+                if adjustments[k] == adj:
+                    notes.append(f"{label}: the same change was stated twice; it is applied once")
+                    continue
+                # two different changes to one input ("up 10% and down 5%"): never last-one-wins
+                first = _phrase(adjustments[k])
+                return {}, notes, {"question": f"{label} is changed twice — {first} and {_phrase(adj)}. Which one should I use?",
+                                   "missing": "amount", "input": k,
+                                   "options": [{"label": first, "value": adjustments[k]}, {"label": _phrase(adj), "value": adj}]}
             adjustments[k] = adj
             notes.append(note)
     return adjustments, notes, None

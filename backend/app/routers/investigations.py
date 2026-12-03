@@ -1,4 +1,8 @@
-"""Root-cause investigations (see app/investigator.py)."""
+"""Investigations of a question about a dataset.
+
+A question about a change between two periods goes to app/investigator.py (or the hypothesis engine); every other
+question -- why a level is low, how groups differ, what is associated with what, distributions, outliers, data
+quality, trends -- goes to app/inquiry. A date column is needed only by the questions that are about time."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -11,7 +15,13 @@ from app.database import get_db
 from app import config
 from app.agents import llm_client
 from app.agents.hypothesis import SUPERSEDED_MARK, split_provenance
-from app.models import Investigation, InvestigationAnalysis, InvestigationHypothesis, Question, Team, User
+from app.dataset_versions import latest_version
+from app.inquiry import catalog as cat
+from app.inquiry import engine as inquiry_engine
+from app.inquiry import hypotheses as inquiry_hypotheses
+from app.inquiry import planner as inquiry_planner
+from app.models import (Dataset, Investigation, InvestigationAnalysis, InvestigationHypothesis, Question, RunEvent, Team,
+                        User)
 from app.routers._common import team_dataset
 from app.security import get_current_team, get_current_user
 
@@ -21,6 +31,8 @@ router = APIRouter(prefix="/api/investigations", tags=["investigations"])
 class HypothesisInvestigationCreate(BaseModel):
     dataset_id: int
     question: str = Field(min_length=4, max_length=2000)
+    # a follow-up: what the question does not mention is carried over from this investigation of the same dataset
+    parent_id: int | None = None
 
 
 class InvestigationCreate(BaseModel):
@@ -34,12 +46,19 @@ class InvestigationCreate(BaseModel):
     dimensions: list[str] | None = Field(default=None, max_length=12)
 
 
-def _out(i: Investigation, with_report: bool = True) -> dict:
-    params = i.params_json or {}
+def _out(i: Investigation, with_report: bool = True, names: dict | None = None, questions: dict | None = None) -> dict:
+    params, report = i.params_json or {}, i.report_json or {}
+    summary = report.get("summary", "")
+    if isinstance(summary, list):          # the inquiry engine keeps a headline and a list of supporting points
+        summary = report.get("headline", "")
     out = {"id": i.id, "dataset_id": i.dataset_id, "dataset_version_id": i.dataset_version_id,
            "question_id": i.question_id, "status": i.status, "params": params,
-           "engine": params.get("engine") or (i.report_json or {}).get("engine") or "decomposition",
-           "summary": (i.report_json or {}).get("summary", ""), "created_at": i.created_at}
+           "engine": params.get("engine") or report.get("engine") or "decomposition",
+           "summary": summary, "created_at": i.created_at,
+           "dataset_filename": (names or {}).get(i.dataset_id),
+           "question": (questions or {}).get(i.question_id) or params.get("question") or report.get("question") or "",
+           "parent_id": params.get("parent_id"),
+           "can_follow": i.status in ("complete", "inconclusive") and _followable(i) is not None}
     if with_report:
         out["report"] = i.report_json or {}
     return out
@@ -95,8 +114,8 @@ def create_investigation(
             "created": created}
 
 
-def _why_not(profile: dict, question: str) -> str | None:
-    """Why this dataset cannot answer a "why did it change" question, or None."""
+def _why_not(profile: dict, question: str) -> str:
+    """Why this dataset cannot answer a "why did it change" question."""
     columns = profile.get("columns", [])
     numeric = [c["name"] for c in columns if c.get("kind") == "numeric"]
     if not any(c.get("kind") == "datetime" for c in columns):
@@ -108,6 +127,146 @@ def _why_not(profile: dict, question: str) -> str | None:
             + (" …" if len(numeric) > 8 else "") + ", or specify the metric yourself.")
 
 
+def _read_dataset(db: Session, dataset: Dataset):
+    """(the latest version's frame, its catalogue), or a 422 that says why the file cannot be read."""
+    version = latest_version(db, dataset)
+    try:
+        df = me.load_frame(version.filepath if version else dataset.filepath)
+    except (OSError, UnicodeDecodeError, ValueError, me.FormulaError) as e:
+        raise HTTPException(422, "The dataset file could not be read. Upload it again.") from e
+    return df, cat.understand(df)
+
+
+def _followable(inv: Investigation) -> dict | None:
+    """The plan a follow-up of this investigation inherits: the one an inquiry ran, or, for a comparison of two periods
+    (deterministic, model-driven or fallen back), the metric and periods its report actually used."""
+    params, report = inv.params_json or {}, inv.report_json or {}
+    if params.get("engine") == "inquiry":
+        return params.get("plan")
+    metric = report.get("metric") or {}
+    if metric.get("formula"):
+        question = report.get("question") or params.get("question") or ""
+        return inquiry_planner.carried_plan(question, metric, report.get("periods"))
+    return params.get("plan")
+
+
+def _parent_plan(db: Session, team: Team, dataset: Dataset, parent_id: int | None) -> dict | None:
+    if parent_id is None:
+        return None
+    parent = db.get(Investigation, parent_id)
+    if parent is None or parent.team_id != team.id:
+        raise HTTPException(404, "The investigation being followed up was not found")
+    if parent.dataset_id != dataset.id:
+        raise HTTPException(400, "A follow-up stays on the same dataset as the investigation it follows")
+    return _followable(parent)
+
+
+def _resolve_metrics(db: Session, team: Team, dataset: Dataset, question: str) -> dict:
+    try:
+        return semantic.resolve(db, team.id, dataset.id, question)
+    except Exception:  # noqa: BLE001 - the semantic layer is an aid; planning works without it
+        return {"metrics": [], "ambiguous": []}
+
+
+def _carry_periods(spec: dict, parent: dict | None, question: str) -> dict:
+    """A follow-up that names no period compares the same two as the question before, over the same date column."""
+    periods = (parent or {}).get("periods")
+    if periods and parent.get("time_column") == spec["time_column"] and not inquiry_planner.names_a_period(question):
+        spec.update(period_a=periods["a"], period_b=periods["b"])
+        spec["time_note"] = " ".join(x for x in (spec.get("time_note"), "The same two periods as the question before are "
+                                                 "compared.") if x)
+    return spec
+
+
+def _temporal_spec(profile: dict, plan: inquiry_planner.Plan, question: str, parent: dict | None = None) -> dict | None:
+    """The two-period investigation's inputs, from the plan: the metric it names (aggregated as that kind of column
+    should be), the date column, and any filter the question states."""
+    columns = profile.get("columns", [])
+    time_columns = [c["name"] for c in columns if c.get("kind") == "datetime"]
+    target = plan.target or {}
+    if not time_columns:
+        return None
+    if target.get("kind") == "derived":                       # calculated record by record from the file's columns
+        formula, label = target["formula"], target["metric_label"]
+        if plan.aggregation == "mean" and formula.startswith("sum("):
+            formula, label = "avg(" + formula[4:], f"Average {label[0].lower()}{label[1:]} per record"
+    elif target.get("formula") and not plan.aggregation:      # carried over: measured exactly as before
+        formula, label = target["formula"], target.get("metric_label") or target["label"]
+    elif target.get("kind") == "column" and target["columns"][0] in {c["name"] for c in columns if c.get("kind") == "numeric"}:
+        formula, label = investigator.metric_for(target["columns"][0], question, target.get("additive"))
+    elif target.get("kind") == "ratio":
+        formula, label = f'{target["numerator"]} / {target["denominator"]}', target["label"].capitalize()
+    else:
+        return investigator.infer_spec(profile, question)
+    before = (parent or {}).get("time_column")
+    time_column, note = (before, "") if before in time_columns and plan.time_column == before else \
+        investigator.choose_time_column(time_columns, question)
+    spec = {"formula": me.parse_formula(formula).text, "label": label, "filters": plan.filters, "time_column": time_column,
+            "question": question}
+    if note:
+        spec["time_note"] = note
+    return _carry_periods(spec, parent, question)
+
+
+def _submit(db: Session, *, team: Team, user: User, dataset: Dataset, question: str, route: str, params: dict,
+            idempotency_key: str | None) -> dict:
+    try:
+        row, job, created = jobs.submit_question(
+            db, team_id=team.id, dataset=dataset, text=question, created_by=user.id,
+            idempotency_key=idempotency_key, route=route, stage_detail="Investigation queued")
+    except jobs.AdmissionRejected as e:
+        raise HTTPException(429, str(e)) from e
+    if created:
+        inv = Investigation(team_id=team.id, dataset_id=dataset.id, dataset_version_id=row.dataset_version_id,
+                            question_id=row.id, params_json=params, report_json={}, status="queued", created_by=user.id)
+        db.add(inv)
+        db.commit()
+        db.refresh(inv)
+    else:
+        inv = db.query(Investigation).filter_by(question_id=row.id).first()
+    return {"investigation_id": inv.id if inv else None, "question_id": row.id, "job_id": job.id, "created": created,
+            "engine": params.get("engine")}
+
+
+def _cannot(plan: inquiry_planner.Plan) -> str:
+    return (plan.unanswerable or (plan.clarification or {}).get("reason")
+            or "The question could not be read. Name a column of the dataset.")
+
+
+@router.get("/datasets/{dataset_id}/profile")
+def dataset_profile(
+    dataset_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    team: Team = Depends(get_current_team),
+):
+    """What an investigation can use in this dataset: columns and their roles, measures, dimensions, dates, the
+    kinds of analysis that are possible (and why others are not) and example questions made from its columns."""
+    dataset = team_dataset(db, team, dataset_id)
+    _, catalog = _read_dataset(db, dataset)
+    return {"dataset_id": dataset.id, "filename": dataset.filename, **catalog.as_dict(),
+            "model_available": llm_client.provider_available(inquiry_hypotheses.TOOL)}
+
+
+@router.post("/plan")
+def preview_plan(
+    payload: HypothesisInvestigationCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    team: Team = Depends(get_current_team),
+):
+    """How a question would be read, without running anything: the intent, the columns chosen, assumptions, and a
+    focused clarification when the question is ambiguous or the data cannot answer it. Uses no AI model."""
+    dataset = team_dataset(db, team, payload.dataset_id)
+    df, catalog = _read_dataset(db, dataset)
+    plan = inquiry_planner.make_plan(payload.question.strip(), df, catalog,
+                                     parent=_parent_plan(db, team, dataset, payload.parent_id),
+                                     metrics=_resolve_metrics(db, team, dataset, payload.question.strip()).get("metrics"))
+    return {"ok": plan.ok, "plan": plan.as_dict(),
+            "interpretation": inquiry_engine.describe_plan(plan) if plan.intent else "",
+            "clarification": plan.clarification, "unanswerable": plan.unanswerable}
+
+
 @router.post("/ask", status_code=201)
 def ask_investigation(
     payload: HypothesisInvestigationCreate,
@@ -116,38 +275,46 @@ def ask_investigation(
     user: User = Depends(get_current_user),
     team: Team = Depends(get_current_team),
 ):
-    """Queue a root-cause investigation of a free-text question without a model.
-    The metric is the numeric column the question names and the periods are the
-    ones it names ("last month", "the last 14 days", "in March"), read against
-    the dataset's own calendar; everything after that is deterministic."""
+    """Queue an investigation of a plain-English question without a model. A question about a change between periods
+    is decomposed over the dataset's own calendar; any other question is planned and analysed by app/inquiry."""
     dataset = team_dataset(db, team, payload.dataset_id)
     profile = dataset.profile_json or {}
     question_text = payload.question.strip()
-    resolution = semantic.resolve(db, team.id, dataset.id, question_text)
-    if resolution["ambiguous"]:
-        clash = resolution["ambiguous"][0]
-        names = " or ".join(c["name"] for c in clash["candidates"])
-        raise HTTPException(422, f"\"{clash['term']}\" matches more than one approved metric. Ask using the metric's name: {names}.")
-    spec = investigator.infer_spec(profile, question_text, resolution["metrics"])
-    if spec is None:
-        raise HTTPException(422, investigator.metric_problem(profile, question_text) or _why_not(profile, question_text))
-    try:
-        question, job, created = jobs.submit_question(
-            db, team_id=team.id, dataset=dataset, text=question_text, created_by=user.id,
-            idempotency_key=idempotency_key, route="root_cause", stage_detail="Investigation queued")
-    except jobs.AdmissionRejected as e:
-        raise HTTPException(429, str(e)) from e
-    if created:
-        inv = Investigation(team_id=team.id, dataset_id=dataset.id, dataset_version_id=question.dataset_version_id,
-                            question_id=question.id, params_json={**spec, "engine": "deterministic"}, report_json={},
-                            status="queued", created_by=user.id)
-        db.add(inv)
-        db.commit()
-        db.refresh(inv)
-    else:
-        inv = db.query(Investigation).filter_by(question_id=question.id).first()
-    return {"investigation_id": inv.id if inv else None, "question_id": question.id, "job_id": job.id, "created": created,
-            "read_as": {"formula": spec["formula"], "label": spec["label"], "time_column": spec["time_column"]}}
+    parent = _parent_plan(db, team, dataset, payload.parent_id)
+    df, catalog = _read_dataset(db, dataset)
+
+    def temporal(spec: dict, plan: dict | None) -> dict:
+        params = {**spec, "engine": "deterministic", "question": question_text, "parent_id": payload.parent_id}
+        if plan:
+            params["plan"] = plan
+        out = _submit(db, team=team, user=user, dataset=dataset, question=question_text, route="root_cause",
+                      params=params, idempotency_key=idempotency_key)
+        read_as = {"formula": spec["formula"], "label": spec["label"], "time_column": spec["time_column"]}
+        if spec.get("time_note"):
+            read_as["note"] = spec["time_note"]
+        return {**out, "read_as": read_as}
+
+    resolution = _resolve_metrics(db, team, dataset, question_text)
+    if catalog.dates and inquiry_planner.is_temporal(question_text, catalog) and resolution.get("metrics"):
+        spec = investigator.infer_spec(profile, question_text, resolution["metrics"])
+        if spec is not None:             # an approved metric definition takes precedence over reading column names
+            if parent:
+                spec["filters"] = list(spec["filters"]) + [f for f in parent.get("filters") or [] if f not in spec["filters"]]
+                spec = _carry_periods(spec, parent, question_text)
+            return temporal(spec, None)
+    plan = inquiry_planner.make_plan(question_text, df, catalog, parent=parent, metrics=resolution.get("metrics"))
+    if not plan.ok:
+        raise HTTPException(422, _cannot(plan))
+    if plan.engine == "temporal":
+        spec = _temporal_spec(profile, plan, question_text, parent)
+        if spec is None:
+            raise HTTPException(422, _why_not(profile, question_text))
+        return temporal(spec, plan.as_dict())
+    out = _submit(db, team=team, user=user, dataset=dataset, question=question_text, route="inquiry",
+                  params={"engine": "inquiry", "question": question_text, "plan": plan.as_dict(),
+                          "parent_id": payload.parent_id}, idempotency_key=idempotency_key)
+    return {**out, "read_as": {"intent": plan.intent, "label": (plan.target or {}).get("label", ""),
+                               "interpretation": inquiry_engine.describe_plan(plan)}}
 
 
 @router.post("/hypothesis", status_code=201)
@@ -158,33 +325,43 @@ def create_hypothesis_investigation(
     user: User = Depends(get_current_user),
     team: Team = Depends(get_current_team),
 ):
-    """Queue a hypothesis-driven investigation of a free-text question. A model
-    proposes and steers the hypotheses; every analysis is executed and judged
-    by deterministic code. Runs as a normal durable job (cancel, retry, trace)."""
+    """Queue an investigation in which a model proposes explanations; every analysis is executed and judged by
+    deterministic code. A change between periods goes to the hypothesis engine; any other question is analysed by
+    app/inquiry, which then tests the proposals. Runs as a normal durable job (cancel, retry, trace)."""
     dataset = team_dataset(db, team, payload.dataset_id)
-    if not any(c.get("kind") == "datetime" for c in (dataset.profile_json or {}).get("columns", [])):
-        raise HTTPException(400, "This dataset has no date column, so there are no two periods to compare")
-    if not llm_client.provider_available("submit_understanding"):
+    question_text = payload.question.strip()
+    parent = _parent_plan(db, team, dataset, payload.parent_id)
+    df, catalog = _read_dataset(db, dataset)
+    plan = inquiry_planner.make_plan(question_text, df, catalog, parent=parent,
+                                     metrics=_resolve_metrics(db, team, dataset, question_text).get("metrics"))
+    over_time = plan.engine in ("temporal", "series") or inquiry_planner.is_temporal(question_text, catalog)
+    has_date = any(c.get("kind") == "datetime" for c in (dataset.profile_json or {}).get("columns", []))
+    if over_time and not (has_date or catalog.dates) and not (plan.ok and plan.engine == "rows"):
+        raise HTTPException(400, "This dataset has no date column, so there are no two periods to compare. Questions "
+                                 "about levels, groups and relationships can be investigated without one.")
+    two_periods = has_date and (plan.engine == "temporal" or (not plan.ok and over_time))
+    if not two_periods and not plan.ok:
+        raise HTTPException(422, _cannot(plan))
+    tool = "submit_understanding" if two_periods else inquiry_hypotheses.TOOL
+    if not llm_client.provider_available(tool):
         raise HTTPException(503, "No AI model provider is configured, so a hypothesis-driven investigation cannot run. "
-                                 "The decomposition at POST /api/investigations needs no model.")
-    try:
-        question, job, created = jobs.submit_question(
-            db, team_id=team.id, dataset=dataset, text=payload.question.strip(), created_by=user.id,
-            idempotency_key=idempotency_key, route="hypothesis", stage_detail="Investigation queued")
-    except jobs.AdmissionRejected as e:
-        raise HTTPException(429, str(e)) from e
-    if created:
-        inv = Investigation(team_id=team.id, dataset_id=dataset.id, dataset_version_id=question.dataset_version_id,
-                            question_id=question.id, params_json={"engine": "hypothesis", "question": question.text},
-                            report_json={}, status="queued", created_by=user.id)
-        db.add(inv)
-        db.commit()
-        db.refresh(inv)
+                                 "Investigate (POST /api/investigations/ask) needs no model.")
+    if two_periods:
+        params = {"engine": "hypothesis", "question": question_text, "parent_id": payload.parent_id}
+        if plan.ok:
+            params["plan"] = plan.as_dict()
+        if parent and plan.ok and plan.engine == "temporal":
+            carried = _temporal_spec(dataset.profile_json or {}, plan, question_text, parent)
+            if carried:
+                params["carried"] = carried
+        out = _submit(db, team=team, user=user, dataset=dataset, question=question_text, route="hypothesis",
+                      params=params, idempotency_key=idempotency_key)
     else:
-        inv = db.query(Investigation).filter_by(question_id=question.id).first()
-    return {"investigation_id": inv.id if inv else None, "question_id": question.id, "job_id": job.id, "created": created,
-            "limits": {"model_calls": config.HYP_MAX_LLM_CALLS, "analyses": config.HYP_MAX_ANALYSES,
-                       "seconds": config.HYP_MAX_SECONDS, "tokens": config.HYP_MAX_TOKENS}}
+        out = _submit(db, team=team, user=user, dataset=dataset, question=question_text, route="inquiry_hypothesis",
+                      params={"engine": "inquiry", "question": question_text, "plan": plan.as_dict(),
+                              "parent_id": payload.parent_id}, idempotency_key=idempotency_key)
+    return {**out, "limits": {"model_calls": config.HYP_MAX_LLM_CALLS, "analyses": config.HYP_MAX_ANALYSES,
+                              "seconds": config.HYP_MAX_SECONDS, "tokens": config.HYP_MAX_TOKENS}}
 
 
 @router.get("")
@@ -198,8 +375,9 @@ def list_investigations(
     q = db.query(Investigation).filter_by(team_id=team.id)
     total = q.count()
     rows = q.order_by(Investigation.id.desc()).offset(offset).limit(limit).all()
+    names, questions = _names(db, rows)
     return {"total": total, "limit": limit, "offset": offset,
-            "investigations": [_out(i, with_report=False) for i in rows]}
+            "investigations": [_out(i, with_report=False, names=names, questions=questions) for i in rows]}
 
 
 @router.get("/{investigation_id}")
@@ -212,7 +390,8 @@ def get_investigation(
     inv = db.get(Investigation, investigation_id)
     if inv is None or inv.team_id != team.id:
         raise HTTPException(404, "Investigation not found")
-    out = _out(inv)
+    names, questions = _names(db, [inv])
+    out = _out(inv, names=names, questions=questions)
     # Live state, readable while the run is still going: what has been proposed,
     # what has actually been executed, and where each hypothesis stands.
     hyps = (db.query(InvestigationHypothesis).filter_by(investigation_id=inv.id)
@@ -229,7 +408,34 @@ def get_investigation(
     out["evidence"] = _evidence_status(db, inv, analyses)
     # None unless a model-driven investigation fell back to the deterministic one; then a display-safe account of why.
     out["fallback"] = fallbacks.describe(db, inv)
+    out["ai"] = _ai_served(db, inv)
     return out
+
+
+def _ai_served(db: Session, inv: Investigation) -> dict:
+    """Which model providers actually answered during this investigation, from the run trace: each provider and model with
+    the number of calls it served and the number that failed. Empty when no model was used (the engine alone)."""
+    calls = (db.query(RunEvent).filter(RunEvent.question_id == inv.question_id, RunEvent.kind == "llm_call").all()
+             if inv.question_id else [])
+    served: dict[str, dict] = {}
+    for e in calls:
+        d = e.detail_json or {}
+        row = served.setdefault(f"{d.get('provider')}:{d.get('model')}",
+                                {"provider": d.get("provider"), "model": d.get("model"), "calls": 0, "failed_calls": 0,
+                                 "as_fallback": False})
+        row["calls"] += 1
+        row["failed_calls"] += 0 if d.get("ok", True) else 1
+        row["as_fallback"] = row["as_fallback"] or bool(d.get("fallback"))
+    return {"used_model": bool(served), "providers": list(served.values())}
+
+
+def _names(db: Session, rows: list[Investigation]) -> tuple[dict, dict]:
+    """({dataset id: filename}, {question id: text}) for a page of investigations."""
+    datasets = {i.dataset_id for i in rows}
+    asked = {i.question_id for i in rows if i.question_id}
+    names = dict(db.query(Dataset.id, Dataset.filename).filter(Dataset.id.in_(datasets)).all()) if datasets else {}
+    questions = dict(db.query(Question.id, Question.text).filter(Question.id.in_(asked)).all()) if asked else {}
+    return names, questions
 
 
 def _analysis_out(a: InvestigationAnalysis) -> dict:
@@ -286,11 +492,12 @@ def _evidence_status(db: Session, inv: Investigation, analyses: list[Investigati
         return {**base, "status": "none", "note": "No analysis results are stored for this investigation."}
     state, reason = evidence.get("state"), evidence.get("note") or ""
     if state is None:      # written before evidence states existed: complete if the engine's own report is there
-        state = "final" if report.get("engine") == "hypothesis" and report.get("analyses") else "running"
+        state = "final" if report.get("engine") in ("hypothesis", "inquiry") and report.get("analyses") else "running"
     if state == "running":
         question = db.get(Question, inv.question_id) if inv.question_id else None
         if question is not None and question.status in ("failed", "cancelled", "rejected", "unverified", "verified"):
-            state, reason = ("final", "") if report.get("engine") == "hypothesis" and report.get("analyses") else ("partial", "run_did_not_finish")
+            done = report.get("engine") in ("hypothesis", "inquiry") and report.get("analyses")
+            state, reason = ("final", "") if done else ("partial", "run_did_not_finish")
     if state == "final":
         return {**base, "status": "complete", "report_uses_evidence": True, "matches_report_framing": True,
                 "note": "These results were computed in this investigation and its report is built on them."}

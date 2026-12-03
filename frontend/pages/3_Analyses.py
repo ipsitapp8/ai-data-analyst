@@ -17,7 +17,8 @@ from api_client import (
     list_questions,
     retry_job,
 )
-from style.theme import ACCENT, ACCENT_2, badge, esc, html, page_header, page_setup, plot, render_sidebar, require_active_team
+from style.theme import (ACCENT, ACCENT_2, badge, esc, html, page_header, page_setup, plot, render_sidebar, require_active_team,
+                         short_question)
 
 page_setup("Analyses")
 render_sidebar("analyses")
@@ -106,7 +107,7 @@ if not qid:
                 with c1:
                     html(
                         f'<div class="ds-row" style="border-top:none;">'
-                        f'<div><div class="ds-row-title">{esc(h["text"][:64])}</div>'
+                        f'<div><div class="ds-row-title">{esc(short_question(h["text"], 64)[0])}</div>'
                         f'<div class="ds-row-meta">{h["age"]}</div></div>'
                         f'<div class="ds-row-spacer"></div>{badge(label, kind)}</div>'
                     )
@@ -140,11 +141,16 @@ def _render_live_run(qid: int) -> None:
 
     top_l, top_r = st.columns([3, 1])
     with top_l:
+        full_q = status.get("question_text") or "Analysis"
+        title, shortened = short_question(full_q)
         html(
             f'<div style="display:flex;align-items:center;gap:12px;">'
-            f'<div class="ds-page-title" style="margin:0;">{esc(status.get("question_text", "Analysis"))}</div>'
+            f'<div class="ds-page-title" style="margin:0;">{esc(title)}</div>'
             f"</div>"
         )
+        if shortened:                       # a long brief: the heading is its opening; the whole text is one click away
+            with st.expander("Full question"):
+                st.text(full_q)
     with top_r:
         html("<div style='height:6px'></div>")
         kind = {"verified": "verified", "unverified": "warn", "rejected": "warn", "cancelled": "neutral",
@@ -158,6 +164,8 @@ def _render_live_run(qid: int) -> None:
     route_names = {"fast": "Fast path · deterministic, no model", "root_cause": "Root-cause investigator · deterministic",
                    "hypothesis": "Hypothesis investigation · model proposes, code tests",
                    "comparison": "Comparison · statistics engine, no generated code",
+                   "inquiry": "Investigation engine · deterministic, no model",
+                   "inquiry_hypothesis": "Investigation engine · model proposes, code tests",
                    "statistical": "Statistical analysis · full pipeline", "standard": "Full pipeline",
                    "clarify": "Clarification"}
     bits = []
@@ -187,6 +195,9 @@ def _render_live_run(qid: int) -> None:
                     st.rerun()
 
     html("<div style='height:18px'></div>")
+
+    if status.get("ai_notice"):
+        st.warning(status["ai_notice"])
 
     if status["status"] == "needs_clarification":
         clar = status.get("clarification") or {}

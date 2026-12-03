@@ -16,6 +16,8 @@ Nothing here predicts how the world responds to a change; the result says so.
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -51,6 +53,106 @@ def column_change(df: pd.DataFrame, column: str, change_pct: float, memory: dict
     trained = (memory or {}).get("model")
     if trained and column in trained["features"] and column != trained["target"]:
         out["model_estimate"] = _model_estimate(df, trained, column, p)
+    return out
+
+
+def _profit_columns(df: pd.DataFrame) -> tuple[str | None, str | None, str | None]:
+    """(revenue, cost, why-not) for the derived profit of a multi-change scenario: exactly one revenue column and exactly
+    one cost / expense column, else no profit is derived (and the reason is given). A stored profit column must agree
+    with revenue - cost on the baseline, or the formula is not the data's definition and is not used."""
+    rev = business_roles(df)["roles"].get("revenue")
+    costs = [c for c in df.columns if kind_of(df[c]) == "numeric" and c != rev and
+             re.search(r"(^|_|\b)(cost|costs|expense|expenses|cogs)(_|\b|$)", str(c).lower())
+             and not re.search(r"per|unit|rate|avg|average|pct|percent", str(c).lower())]
+    if not rev or len(costs) != 1:
+        return None, None, ("profit is not derived: the data needs exactly one revenue column and one cost column "
+                            f"(found revenue: {rev or 'none'}; cost: {', '.join(costs) or 'none'})")
+    stored = [c for c in df.columns if str(c).lower() in ("profit", "net_profit", "gross_profit") and kind_of(df[c]) == "numeric"]
+    if stored:
+        a, b = float(finite(df[stored[0]]).sum()), float(finite(df[rev]).sum() - finite(df[costs[0]]).sum())
+        if abs(a - b) > 0.005 * max(1.0, abs(a)):
+            return None, None, (f"profit is not derived: the stored `{stored[0]}` ({a:,.2f}) is not `{rev}` − "
+                                f"`{costs[0]}` ({b:,.2f}), so that formula is not this data's definition of profit")
+    return rev, costs[0], None
+
+
+def change_label(ch: dict) -> str:
+    if ch.get("change_pct") is not None:
+        return f"{float(ch['change_pct']):+g}%"
+    a = float(ch["absolute"])
+    return f"{a:+,.10g} " + ("on each record" if ch["scope"] == "each" else "in total")
+
+
+def _changed(x, ch: dict, total: float | None = None):
+    """The column's values after one change: a percentage of each value, the same amount added to each record, or an
+    amount on the total spread over the records in proportion to their current values."""
+    if ch.get("change_pct") is not None:
+        return x * (1 + float(ch["change_pct"]) / 100)
+    a = float(ch["absolute"])
+    if ch["scope"] == "each":
+        return x + a
+    total = float(x.sum()) if total is None else total          # a group is spread with the whole column's total
+    if total == 0:
+        raise Insufficient(f"The total of '{ch['column']}' is 0, so an amount on the total cannot be spread over its "
+                           "records in proportion to their values. Give the change per record instead.")
+    return x * (1 + a / total)
+
+
+def multi_column_change(df: pd.DataFrame, changes: list[dict], group: str | None = None) -> dict:
+    """Several columns changed at once ("revenue +10% while cost +5%"), each change applied exactly once to its own
+    column. A change is a percentage ({"change_pct"}) or an amount with its scope stated ({"absolute", "scope": "each" |
+    "total"}); an amount whose scope was not stated never reaches here (the router asks). Profit (revenue - cost) and
+    margin are recomputed only when the data defines them unambiguously (_profit_columns); nothing else is assumed to
+    react."""
+    if len({c["column"] for c in changes}) != len(changes):
+        raise Insufficient("The same column is changed more than once; give one change per column.")
+    rows, new, series = [], {}, {}
+    for ch in changes:
+        col = ch["column"]
+        if col not in df.columns:
+            raise Insufficient(f"There is no column named '{col}'.")
+        if kind_of(df[col]) != "numeric":
+            raise Insufficient(f"'{col}' is not numeric, so a change in amount does not apply to it.")
+        if "change_pct" in ch and not -100 < float(ch["change_pct"]) <= 500:
+            raise Insufficient(f"The change to '{col}' must be between -100% and +500%.")
+        if "change_pct" not in ch and ch.get("scope") not in ("each", "total"):
+            raise Insufficient(f"Say whether the change to '{col}' is on each record or on the total.")
+        x = finite(df[col])
+        after = _changed(x, ch)
+        base = float(x.sum())
+        hyp = float(x.sum() * (1 + float(ch["change_pct"]) / 100)) if "change_pct" in ch else float(after.sum())
+        if "change_pct" not in ch and float(x.min()) >= 0 and float(after.min()) < 0:
+            raise Insufficient(f"That change would make some '{col}' values negative, which this column never is.")
+        new[col], series[col] = hyp, base
+        rows.append({"column": col, "change_pct": ch.get("change_pct"), "absolute": ch.get("absolute"),
+                     "scope": ch.get("scope"), "label": change_label(ch), "observed": base, "hypothetical": hyp,
+                     "difference": hyp - base, "records": int(len(x))})
+    out = {"kind": "multi_column_change", "changes": rows, "caveat": HYPOTHETICAL,
+           "assumptions": [(f"Every value of '{r['column']}' changes by {r['change_pct']:+g}%, applied once."
+                            if r["change_pct"] is not None else
+                            f"Every record's '{r['column']}' changes by {r['absolute']:+,.10g}, applied once."
+                            if r["scope"] == "each" else
+                            f"The total of '{r['column']}' changes by {r['absolute']:+,.10g}, applied once, spread over its "
+                            "records in proportion to their current values.") for r in rows]
+           + ["Nothing else in the data changes as a consequence (no knock-on effects are assumed)."]}
+    rev, cost, why = _profit_columns(df)
+    if rev and (rev in new or cost in new):
+        r0, c0 = float(finite(df[rev]).sum()), float(finite(df[cost]).sum())
+        r1, c1 = new.get(rev, r0), new.get(cost, c0)
+        out["derived"] = {
+            "formula": f"profit = total {rev} − total {cost}; margin = profit ÷ total {rev} × 100",
+            "profit": {"observed": r0 - c0, "hypothetical": r1 - c1, "difference": (r1 - c1) - (r0 - c0)},
+            "margin_pct": {"observed": (r0 - c0) / r0 * 100 if r0 else None,
+                           "hypothetical": (r1 - c1) / r1 * 100 if r1 else None}}
+    elif why:
+        out["derived_note"] = why
+    if group and group in df.columns:
+        out["by_group"] = []
+        for k, g in df.groupby(group):
+            out["by_group"].append({"group": str(k), **{r["column"]: {
+                "observed": float(finite(g[r["column"]]).sum()),
+                "hypothetical": (float(finite(g[r["column"]]).sum() * (1 + r["change_pct"] / 100)) if r["change_pct"] is not None
+                                 else float(_changed(finite(g[r["column"]]), r, series[r["column"]]).sum()))} for r in rows}})
     return out
 
 

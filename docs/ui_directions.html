@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Silt UI directions</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:Inter,"Segoe UI",system-ui,sans-serif;background:#cfd4dc;padding:24px;color:#111}
+h2{font-size:15px;margin:26px 0 10px;color:#333;font-weight:600}
+.frame{display:flex;height:560px;border-radius:12px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.18);margin-bottom:8px}
+.side{width:210px;padding:18px 12px;flex:none}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;padding:4px 10px 18px}
+.logo{width:26px;height:26px;border-radius:7px}
+.nav div{padding:9px 12px;border-radius:8px;font-size:14px;margin-bottom:2px;font-weight:500}
+.main{flex:1;padding:26px 32px;overflow:hidden}
+.top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px}
+h1{font-size:24px;font-weight:650;letter-spacing:-.01em}
+.sub{font-size:13.5px;margin-top:4px}
+.btn{padding:9px 16px;border-radius:8px;font-size:13.5px;font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
+.stat{padding:16px 18px;border-radius:12px}
+.stat .l{font-size:12.5px;font-weight:500}.stat .v{font-size:28px;font-weight:650;margin-top:6px;letter-spacing:-.02em}
+.stat .d{font-size:12px;margin-top:4px;font-weight:500}
+.grid{display:grid;grid-template-columns:1.15fr 1fr;gap:14px}
+.card{border-radius:12px;padding:16px 18px}
+.card h3{font-size:14.5px;font-weight:600;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;font-size:13.5px}
+.row small{display:block;font-size:12px;margin-top:2px}
+.badge{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:6px}
+svg{width:100%;height:170px}
+
+/* A: clean light, Stripe/Vercel feel */
+.A{background:#f6f8fb}.A .side{background:#0f172a;color:#cbd5e1}.A .brand{color:#fff}.A .logo{background:#4f46e5}
+.A .nav .on{background:#1e293b;color:#fff;box-shadow:inset 3px 0 0 #6366f1}
+.A .main{background:#f6f8fb}.A h1{color:#0f172a}.A .sub{color:#64748b}.A .btn{background:#4f46e5;color:#fff}
+.A .stat,.A .card{background:#fff;border:1px solid #e5e9f0;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.A .stat .l{color:#64748b}.A .stat .v{color:#0f172a}.A .d{color:#16a34a}.A .card h3{color:#0f172a}
+.A .row{border-top:1px solid #eef1f6;color:#0f172a}.A small{color:#94a3b8}
+.A .ok{background:#dcfce7;color:#166534}.A .warn{background:#fef3c7;color:#92400e}.A .bad{background:#fee2e2;color:#991b1b}
+
+/* B: soft neutral light, Notion/Linear feel */
+.B{background:#fbfbfa}.B .side{background:#f3f3f1;color:#55534e;border-right:1px solid #e7e6e2}.B .brand{color:#1f1e1b}.B .logo{background:#1f1e1b}
+.B .nav .on{background:#e7e6e2;color:#1f1e1b}
+.B .main{background:#fff}.B h1{color:#1f1e1b}.B .sub{color:#7a7872}.B .btn{background:#1f1e1b;color:#fff}
+.B .stat,.B .card{background:#fff;border:1px solid #e7e6e2}
+.B .stat .l{color:#7a7872}.B .stat .v{color:#1f1e1b}.B .d{color:#2f7d4f}.B .card h3{color:#1f1e1b}
+.B .row{border-top:1px solid #efeeeb;color:#1f1e1b}.B small{color:#9a978f}
+.B .ok{background:#e4f2e9;color:#2f6b46}.B .warn{background:#f8efd9;color:#8a6414}.B .bad{background:#f8e3e0;color:#9a3b30}
+
+/* C: enterprise blue, Power BI / Azure feel */
+.C{background:#eef2f7}.C .side{background:#fff;color:#334155;border-right:1px solid #dbe3ee}.C .brand{color:#0b3b78}.C .logo{background:#0b5cd5}
+.C .nav .on{background:#e6f0ff;color:#0b5cd5;box-shadow:inset 3px 0 0 #0b5cd5}
+.C .main{background:#eef2f7}.C h1{color:#0b2545}.C .sub{color:#5b6b82}.C .btn{background:#0b5cd5;color:#fff}
+.C .stat,.C .card{background:#fff;border:1px solid #dbe3ee;border-top:3px solid #0b5cd5}
+.C .stat .l{color:#5b6b82}.C .stat .v{color:#0b2545}.C .d{color:#0e8a5f}.C .card h3{color:#0b2545}
+.C .row{border-top:1px solid #edf1f6;color:#0b2545}.C small{color:#8a99ae}
+.C .ok{background:#dff5ec;color:#0b6b4a}.C .warn{background:#fff1d6;color:#8a5a00}.C .bad{background:#fde4e1;color:#a3281d}
+</style></head><body>
+
+<h2>Option A &mdash; Clean light, dark navy sidebar, indigo accent (Stripe / Vercel feel)</h2>
+<div class="frame A" id="A"></div>
+<h2>Option B &mdash; Soft neutral, minimal, black accent (Notion / Linear feel)</h2>
+<div class="frame B" id="B"></div>
+<h2>Option C &mdash; Enterprise blue, white sidebar (Power BI / Azure feel)</h2>
+<div class="frame C" id="C"></div>
+
+<script>
+const body = (line) => `
+<div class="side"><div class="brand"><div class="logo"></div>Silt</div><div class="nav">
+<div>Home</div><div class="on">Overview</div><div>Datasets</div><div>Analyses</div><div>Silt Copilot</div><div>Root cause</div><div>What-if</div><div>Dashboards</div><div>Reports</div></div></div>
+<div class="main">
+ <div class="top"><div><h1>Good afternoon, Ipsita</h1><div class="sub">Here's what's happening in your workspace.</div></div><div class="btn">+ New analysis</div></div>
+ <div class="stats">
+  <div class="stat"><div class="l">Datasets</div><div class="v">9</div><div class="d">+2 this week</div></div>
+  <div class="stat"><div class="l">Analyses</div><div class="v">22</div><div class="d">+5 this week</div></div>
+  <div class="stat"><div class="l">Dashboards</div><div class="v">10</div><div class="d">10 verified</div></div>
+  <div class="stat"><div class="l">Insights generated</div><div class="v">31</div><div class="d">+8 this week</div></div>
+ </div>
+ <div class="grid">
+  <div class="card"><h3>Recent analyses</h3>
+   <div class="row"><div>How did sales perform by region?<small>Completed &middot; 39m ago</small></div><span class="badge warn">Needs review</span></div>
+   <div class="row"><div>Salary vs years of experience<small>Completed &middot; 77d ago</small></div><span class="badge ok">Verified</span></div>
+   <div class="row"><div>Which crop needs most water?<small>Completed &middot; 92d ago</small></div><span class="badge ok">Verified</span></div>
+   <div class="row"><div>asdfrgthj<small>Rejected &middot; 77d ago</small></div><span class="badge bad">Not analyzable</span></div>
+  </div>
+  <div class="card"><h3>Insights at a glance</h3>
+   <svg viewBox="0 0 400 170" preserveAspectRatio="none"><g stroke="#8883" stroke-width="1"><line x1="0" y1="40" x2="400" y2="40"/><line x1="0" y1="90" x2="400" y2="90"/><line x1="0" y1="140" x2="400" y2="140"/></g>
+   <polyline fill="none" stroke="${line}" stroke-width="3" stroke-linejoin="round" points="10,130 70,100 130,35 190,95 250,85 310,120 390,125"/>
+   <g fill="${line}"><circle cx="10" cy="130" r="4"/><circle cx="70" cy="100" r="4"/><circle cx="130" cy="35" r="4"/><circle cx="190" cy="95" r="4"/><circle cx="250" cy="85" r="4"/><circle cx="310" cy="120" r="4"/><circle cx="390" cy="125" r="4"/></g></svg>
+  </div>
+ </div>
+</div>`;
+document.getElementById('A').innerHTML = body('#4f46e5');
+document.getElementById('B').innerHTML = body('#1f1e1b');
+document.getElementById('C').innerHTML = body('#0b5cd5');
+</script></body></html>

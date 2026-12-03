@@ -499,6 +499,19 @@ def requested_date(message: str) -> pd.Timestamp | None:
     return None if pd.isna(ts) else ts
 
 
+_COUNT_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12}
+
+
+def requested_count(message: str) -> int | None:
+    """How many periods ahead are asked for ("the next 3 months", "next six weeks"); None when one period is meant."""
+    m = re.search(r"\b(?:next|coming|following|upcoming|ahead)\s+(\d{1,2}|" + "|".join(_COUNT_WORDS) + r")\s+"
+                  r"(?:day|week|month|quarter|year)s?\b", message or "", re.I)
+    if not m:
+        return None
+    n = int(m.group(1)) if m.group(1).isdigit() else _COUNT_WORDS[m.group(1).lower()]
+    return n if 2 <= n <= 24 else None
+
+
 def requested_freq(message: str) -> str | None:
     hits = [f for f, pat in _PERIOD_WORDS if re.search(pat, message or "", re.I)]
     return hits[0] if len(hits) == 1 else None
@@ -506,7 +519,7 @@ def requested_freq(message: str) -> str | None:
 
 def forecast(df: pd.DataFrame, memory: dict, value: str | None = None, sc: dict | None = None,
              derived: dict | None = None, label: str | None = None, period: str | None = None,
-             target_date: pd.Timestamp | None = None) -> dict:
+             target_date: pd.Timestamp | None = None, count: int | None = None) -> dict:
     """Next-period forecast of a measure over time. With enough periods: a linear trend (scikit-learn
     LinearRegression on the period index) validated on the last periods against a naive last-value baseline,
     used only if it beats the baseline. With too few: no model; the historical average is reported and
@@ -611,6 +624,9 @@ def forecast(df: pd.DataFrame, memory: dict, value: str | None = None, sc: dict 
                                f"{lab_for(out)} for the {_FREQ[freq]} right after the records ({nxt}) or for the next "
                                f"{_FREQ[freq]} from today ({now + 1})? A trend model gives different numbers for the two.")
     if mae < naive:
+        if count and target_date is None:
+            out["predictions"] = [{"period": str(last + k), "value": float(full.predict([[float((last + k - per[0]).n)]])[0])}
+                                  for k in range(1, count + 1)]
         out.update(kind="ml_prediction", ml_used=True, prediction=pred,
                    method="linear trend regression (scikit-learn LinearRegression on the period number), fitted on "
                           "all periods after validation")
@@ -743,7 +759,13 @@ def forecast_text(f: dict) -> str:
         lines += [f"_Note: {f['horizon_note']}._", ""]
     if f["kind"] == "ml_prediction":
         v = f["validation"]
-        lines += [f"**Predicted {lab} for {f['next_period']}: {_cellv(f['prediction'])}**", "",
+        if f.get("predictions"):
+            lines += [f"**Predicted {lab}, {len(f['predictions'])} {f['frequency']}s ahead:**", ""] + \
+                     [f"- {q['period']}: **{_cellv(q['value'])}**" for q in f["predictions"]] + \
+                     ["", "_Each step continues the same straight line, so the uncertainty grows the further ahead it is._", ""]
+        else:
+            lines += [f"**Predicted {lab} for {f['next_period']}: {_cellv(f['prediction'])}**", ""]
+        lines += [
                   f"_Type of answer: a **machine-learning prediction** — {f['method']}._", "",
                   f"- Tested on the last {v['held_out_periods']} {f['frequency']}s held back from training: average "
                   f"error {_cellv(v['model_mae'])}, against {_cellv(v['naive_mae'])} for the naive baseline ({v['naive']}).",

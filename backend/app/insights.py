@@ -65,7 +65,7 @@ def data_warnings(profile: dict) -> list[dict]:
             out.append({"severity": "info", "column": name,
                         "message": "Every value is identical, so it cannot explain any variation."})
         stats = c.get("stats") or {}
-        if c.get("kind") == "numeric" and stats.get("std"):
+        if c.get("kind") == "numeric" and stats.get("std") and c.get("scale") not in ("code", "identifier"):
             mean, std = stats.get("mean"), stats["std"]
             if mean is not None and std > 0:
                 if stats["max"] > mean + OUTLIER_SIGMAS * std or stats["min"] < mean - OUTLIER_SIGMAS * std:

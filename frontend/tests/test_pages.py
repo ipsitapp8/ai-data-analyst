@@ -118,6 +118,28 @@ def test_analyses_shows_job_route_and_trace_for_a_finished_run(api, ws):
     assert not [b for b in at.button if b.key == "an_cancel"], "nothing to cancel on a finished run"
 
 
+def test_analyses_heading_shows_a_short_question_and_keeps_the_full_one(api, ws):
+    long_q = ("Create an interactive **Revenue Dashboard** using the sales dataset. Include these sections: 1. **Overview "
+              "KPIs:** total revenue, average order value and the best region. 2. **Trends:** revenue by month. 3. "
+              "**Regions:** compare every region by revenue and cost, and add a short insight under each chart.")
+    created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": long_q}, headers=ws["h"]).json()
+    at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
+    title = next(m.value for m in at.markdown if 'class="ds-page-title" style="margin:0;"' in str(m.value))
+    assert "Create an interactive Revenue Dashboard using the sales dataset." in title
+    assert "Overview" not in title and "**" not in title, "only the opening of a long brief is the heading"
+    full = [e for e in at.expander if e.label == "Full question"]
+    assert len(full) == 1 and full[0].text[0].value == long_q, "the whole text is kept"
+
+
+def test_analyses_heading_keeps_a_short_question_whole(api, ws):
+    created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": "Summarise the business"},
+                       headers=ws["h"]).json()
+    at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
+    assert any("Summarise the business" in str(m.value) for m in at.markdown
+               if 'class="ds-page-title" style="margin:0;"' in str(m.value))
+    assert not [e for e in at.expander if e.label == "Full question"]
+
+
 def test_analyses_offers_cancel_while_queued_and_cancels(api, ws):
     created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": "Summarise the business"}, headers=ws["h"]).json()
     at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
@@ -152,6 +174,34 @@ def test_dashboard_shows_verdict_evidence_and_run_record(api, ws):
     assert any("5 of 5 claims fully verified" in e.label for e in at.expander)
     assert "sha256" in text and "none (deterministic)" in text, "the run record is rendered"
     assert any("verified" in b.label for b in at.button if (b.key or "").startswith("kpibtn_")), "KPIs carry their evidence status"
+
+
+def test_dashboard_shows_the_requested_charts_a_missing_one_and_a_filterable_table(api, ws):
+    q = ("Build a dashboard with: revenue distribution, average revenue by region, customer age vs revenue, "
+         "and an interactive table of orders with filters")
+    code = ('import pandas as pd, json\ndf = pd.read_csv("/workspace/data/input.csv")\n'
+            'print("RESULT_JSON:" + json.dumps({"total_revenue": float(df.revenue.sum())}))\n')
+    step = {"reasoning": "r", "formula_explanation": "sum", "code": code}
+    script = {"submit_triage": [{"is_analyzable": True, "reason": "", "suggestions": []}],
+              "submit_plan": [{"reasoning": "r", "steps": [{"id": 1, "description": "Total revenue", "goal": "KPI"},
+                                                           {"id": 2, "description": "Total revenue again", "goal": "KPI"}]}],
+              "submit_code": [step], "submit_verification_code": [{"what_it_checks": "total", "code": code}],
+              "submit_review": [{"verdict": "verified", "confidence": 0.9, "issues": [], "summary": "Recomputed."}],
+              # the writer picks no chart at all: the requested ones are drawn regardless
+              "compile_dashboard": [{"kpis": [{"label": "Total revenue", "value": "x", "source_step_index": 0}],
+                                     "charts": [], "narrative": "Revenue was computed."}]}
+    out = ask_and_run(api, ws, q, script)
+    at = healthy(page("4_Dashboards.py", ws, active_question_id=out["question_id"]))
+    warn = [w.value for w in at.warning]
+    assert any("Dashboard incomplete: 3 of 4 charts you asked for were built" in w for w in warn), warn
+    assert "customer age vs revenue" in text_of(at) and "founding year" in text_of(at), "the missing one is explained"
+    titles = text_of(at)
+    assert "Distribution of revenue" in titles and "Average revenue by region" in titles
+    table = at.dataframe[-1].value
+    assert len(table) == 720 and "revenue" in table.columns, "the table holds the records, sortable in the grid"
+    at.text_input(key=next(t.key for t in at.text_input if (t.key or "").startswith("tbl_q_"))).set_value("East").run()
+    healthy(at)
+    assert set(at.dataframe[-1].value["region"]) == {"East"}
 
 
 # ---------------------------------------------------------------- scheduled --
@@ -195,6 +245,13 @@ def test_copilot_page_renders_history_and_sends_a_message(api, ws):
     assert len(at.chat_message) == 6
 
 
+def test_copilot_page_says_whether_a_model_or_the_rules_read_each_message(api, ws):
+    sid = api.post("/api/copilot/sessions", json={"dataset_id": ws["ds"]}, headers=ws["h"]).json()["id"]
+    api.post(f"/api/copilot/sessions/{sid}/messages", json={"message": "total revenue by region"}, headers=ws["h"])
+    text = text_of(healthy(page("19_Drilldown_Sessions.py", ws, copilot_session_id=sid)))
+    assert "Read by Silt's own rules; no AI model was used." in text and "interpreted by an AI model" not in text
+
+
 def test_copilot_page_empty_and_stale_states(api, ws):
     at = healthy(page("19_Drilldown_Sessions.py", ws))
     assert "No sessions yet" in text_of(at) and "Pick or start a session" in text_of(at)
@@ -218,6 +275,24 @@ def test_a_run_that_could_not_reach_a_model_shows_which_provider_failed_and_how(
     failed = [r for r in rows if r.get("Kind") == "model request failed"]
     assert [r["Step"] for r in failed] == ["gemini:not_configured", "llama:not_configured"], rows
     assert all("action=not_tried" in r["Detail"] for r in failed)
+
+
+def test_a_calculation_made_without_a_model_is_shown_with_a_warning_and_its_dashboard(api, ws):
+    """Keys are blank here, as when every provider is out of quota: the figures are still computed and viewable."""
+    from platform_helpers import ask, run_job
+
+    created = ask(api, ws, "Show the monthly revenue trend")
+    assert run_job(created["job_id"]) == "succeeded"
+    at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
+    warnings = " ".join(str(w.value) for w in at.warning)
+    assert "AI narration is temporarily unavailable" in warnings
+    text = text_of(at)
+    assert "Needs review" in text and "Not analyzable" not in text and "usage limit has" not in text
+    assert any(b.key == "an_dash" for b in at.button), "the results can be opened"
+    dashboard = healthy(page("4_Dashboards.py", ws, active_question_id=created["question_id"]))
+    shown = text_of(dashboard)
+    assert "Total revenue by month" in shown and "AI narration is temporarily unavailable" in shown
+    assert "Could not render" not in shown
 
 
 # ----------------------------------------------------------- investigations --
@@ -1561,3 +1636,29 @@ def test_investigations_page_end_to_end_on_an_uploaded_dataset_with_a_new_segmen
     text = text_of(found) + text_of(evidence)
     assert "vendor = Brightline" in text and "new in the comparison period" in text and "Plausible contributor" in text
     assert "% confident" not in text and "n/a against" not in text
+
+
+def test_what_if_ask_shows_questions_errors_and_start_over_without_stale_results(api, ws):
+    # end-to-end validation 2026-12-03 (headless AppTest; not a browser): each answer replaces the last one
+    at = _unit_economics(healthy(page("14_What_If.py", ws)))           # 20 x 1000 - 12 x 1000 - 3000 = 5000 profit
+
+    def ask(q):
+        at.text_input(key="ask_text_unit_economics").set_value(q).run()
+        at.button(key="ask_go").click().run()
+        return text_of(at)
+
+    first = ask("What if price increases by 10%?")                      # 22 x 1000 - 12000 - 3000 = 7000
+    assert "7,000" in first and not at.warning
+    ask("What if price increases by 10% and decreases by 5%?")
+    assert any("changed twice" in w.value for w in at.warning), "a contradiction is asked, not resolved"
+    assert at.session_state["ask_last_unit_economics"]["status"] == "clarify", "the earlier success is not what is shown"
+    assert not at.session_state["ask_last_unit_economics"].get("result")
+    ask("What if unit cost falls by 40?")                               # 12 - 40 < 0: the backend refuses it
+    healthy_except_expected(at)
+    assert any("could not be answered" in e.value and "below 0" in e.value for e in at.error)
+    assert not at.warning, "the earlier question is not left on screen after a failed ask"
+    ask("Increase price by 10% twice")
+    assert any("+21%" in w.value and "+20%" in w.value for w in at.warning)
+    at.button(key="ask_reset").click().run()
+    healthy(at)
+    assert not at.warning and "ask_last_unit_economics" not in at.session_state

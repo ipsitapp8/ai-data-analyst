@@ -39,6 +39,19 @@ PLAN_TOOL_SCHEMA = {
 }
 
 
+def _requested_charts_note(state: AgentState) -> str:
+    """The charts the question names, so the plan does not spend its steps redrawing them (app/dashboard_requests)."""
+    from app import dashboard_requests  # noqa: PLC0415
+    if not dashboard_requests.wants_charts(state.get("question_text", "")) or not state.get("csv_path"):
+        return ""
+    try:
+        from app.analyst.data import load_table  # noqa: PLC0415
+        return dashboard_requests.planner_note(dashboard_requests.extract(state["question_text"],
+                                                                          load_table(state["csv_path"])))
+    except Exception:  # noqa: BLE001 - the note is advice; the charts are still drawn at publish
+        return ""
+
+
 def planner_node(state: AgentState) -> dict:
     question_id = state["question_id"]
     revision_feedback = state.get("revision_feedback")
@@ -54,6 +67,7 @@ Dataset profile:
     # Approved definitions come from the team's semantic layer (changed only
     # through the API by an owner or admin) -- never from dataset content.
     user_content += semantic.format_for_prompt(state.get("approved_metrics") or [])
+    user_content += _requested_charts_note(state)
     user_content += state.get("planner_hint") or ""
     # Scheduled re-runs watch for change, so they plan fresh instead of
     # anchoring on their own earlier results.

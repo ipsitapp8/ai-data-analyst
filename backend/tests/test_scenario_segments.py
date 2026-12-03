@@ -246,11 +246,26 @@ def test_too_many_segments_is_refused_with_a_way_out(client):
 
 # ============================================================ double counting ==
 
-def test_an_input_that_is_not_additive_across_segments_is_caught_not_summed_silently(client, ws):
+def test_an_input_that_is_not_additive_across_segments_is_caught_not_summed_silently(tmp_path):
     """Price taken as a simple average of a price column is not additive: summing segment revenues disagrees with the
-    revenue computed from all rows, and the result says it cannot be verified."""
-    mapping = {"quantity_column": "units", "price_column": "unit_price", "total_cost_column": "cost"}
-    out = run(client, ws, mapping=mapping).json()
+    revenue computed from all rows, and the result says it cannot be verified. (The built-in mapping now weights price by
+    quantity, so the non-additive input is supplied here by a baseline that still takes the simple average.)"""
+    import pandas as pd
+
+    path = tmp_path / "regions.csv"
+    path.write_bytes(csv_of(ROWS))
+    profile = {"columns": [{"name": c, "kind": "numeric"} for c in ("units", "unit_price", "cost")]}
+
+    def simple_average(frame):
+        base = scenarios.baseline_from_dataset(frame, profile, "unit_economics",
+                                               {"quantity_column": "units", "total_cost_column": "cost"})
+        base["inputs"]["price"] = float(frame["unit_price"].mean())
+        base["sources"]["price"] = {"source": "dataset", "formula": 'avg("unit_price")'}
+        base["missing"].remove("price")
+        return base
+
+    out = sg.run("unit_economics", pd.DataFrame(ROWS), simple_average, segment_column="region", constant_inputs=NO_FIXED,
+                 reference={"csv_path": str(path), "filters": []})
     assert out["consistency"]["revenue"]["agrees"] is False
     v = out["verification"]
     assert v["status"] == "unverified"

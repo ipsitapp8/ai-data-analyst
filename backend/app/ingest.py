@@ -105,6 +105,10 @@ def _to_number(series: pd.Series) -> tuple[pd.Series | None, str]:
     out = series.map(conv)
     if out.notna().sum() < 0.95 * len(s):
         return None, ""
+    # A value that does not parse but holds a digit (ICD codes V57, E909; '12 kg') is data, not a missing
+    # marker like 'n/a' or '-': converting would silently blank it, so the column stays text.
+    if s[out.loc[s.index].isna()].str.contains(r"\d").any():
+        return None, ""
     kinds = []
     if re.search(r"[$€£₹¥]", sample):
         kinds.append("currency symbols removed")
@@ -140,11 +144,44 @@ def _looks_like_dates(s: pd.Series) -> bool:
                pd.to_datetime(v, errors="coerce", format="mixed", dayfirst=True).notna().mean()) > 0.9
 
 
+def _is_exported_index(name, s: pd.Series) -> bool:
+    """A column with no header whose values are exactly the row positions, counted from 0 or 1."""
+    n = re.sub(r"\s+", " ", str(name)).strip()
+    if n and not n.startswith("Unnamed:"):
+        return False                                    # a named column ("id", "rank") is the user's data
+    v = pd.to_numeric(s, errors="coerce")
+    if len(v) < 2 or v.isna().any() or (v % 1 != 0).any():
+        return False
+    start = int(v.iloc[0])
+    return start in (0, 1) and bool((v.reset_index(drop=True) == pd.Series(range(start, start + len(v)))).all())
+
+
+def stored_index_column(df: pd.DataFrame) -> str | None:
+    """The exported row-index column of a dataset stored before upload cleaning dropped it, or None.
+
+    Older uploads kept the unnamed first column under the name pandas or Silt gave it ("Unnamed: 0", then "column_1").
+    It is only called an index when it is the first of several columns, has that automatic name, and holds exactly the
+    row positions 0, 1, 2, ... or 1, 2, 3, ... Any named column ("id", "customer_id", "rank") is the user's data and is
+    never touched, however sequential it looks; so is a column_1 whose values are anything but the row positions."""
+    if len(df.columns) < 2:
+        return None
+    first = str(df.columns[0])
+    if first != "column_1" and not first.startswith("Unnamed:"):
+        return None
+    return first if _is_exported_index("", df[df.columns[0]]) else None
+
+
 def _clean_columns(df: pd.DataFrame, notes: list[str]) -> pd.DataFrame:
     empty = [c for c in df.columns if str(c).startswith("Unnamed:") and df[c].isna().all()]
     if empty:
         df = df.drop(columns=empty)
         notes.append(f"{len(empty)} empty column(s) with no name (e.g. from a trailing delimiter) were dropped.")
+    if len(df.columns) > 1 and _is_exported_index(df.columns[0], df[df.columns[0]]):
+        # "Unnamed: 0" holding 0, 1, 2, ... (or 1, 2, 3, ...): the row numbers pandas writes with to_csv(index=True),
+        # not data. Kept, it becomes a meaningless numeric column every analysis has to step around.
+        df = df.drop(columns=[df.columns[0]])
+        notes.append("The first column had no name and held only the row numbers 0, 1, 2, … (an index saved with the "
+                     "file); it was dropped.")
     names, seen = [], Counter()
     for i, c in enumerate(df.columns, 1):
         n = re.sub(r"\s+", " ", str(c)).strip()

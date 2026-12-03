@@ -113,6 +113,12 @@ with right:
                         except ApiError as e:
                             st.error(str(e))
                         st.rerun()
+            if action.get("interpreted_by") == "model" and action.get("provider"):
+                name, _, model = str(action["provider"]).partition(":")
+                st.caption(f"This message was interpreted by an AI model: {esc(name)}" + (f" ({esc(model)})" if model else "")
+                           + ". The figures below are computed from your data, not by the model.")
+            elif action.get("interpreted_by") == "rules" and action.get("status") in ("applied", "invalid_operation"):
+                st.caption("Read by Silt's own rules; no AI model was used.")
             if action.get("suggested_question"):
                 if st.button("Run this as a full analysis  →", key=f"cp_full_{t['seq']}"):
                     st.session_state["prefill_question"] = action["suggested_question"]

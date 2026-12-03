@@ -10,6 +10,7 @@ scikit-learn Random Forests (ml.py) and the business analyses (business.py).
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -30,7 +31,7 @@ TOOLS: dict[str, dict[str, tuple]] = {
     "describe_dataset": {},
     "compute_metric": {"aggregation": ("agg", True, None), "column": ("column", False, None),
                        "filters": ("filters", False, None), "group_by": ("column", False, "groupable"),
-                       "order": ("order", False, None)},
+                       "order": ("order", False, None), "per": ("column", False, None)},
     "describe_column": {"column": ("column", True, "numeric"), "filters": ("filters", False, None)},
     "compare_groups": {"outcome": ("column", True, None), "group": ("column", True, "categorical"),
                        "filters": ("filters", False, None)},
@@ -41,7 +42,8 @@ TOOLS: dict[str, dict[str, tuple]] = {
                   "kind": ("enum:where,increase", False, None)},
     "budget_scenario": {"change_pct": ("number", True, None), "focus": ("str", False, None),
                         "group": ("column", False, "categorical")},
-    "random_forest": {"target": ("column", True, None), "task": ("enum:classification,regression", False, None)},
+    "random_forest": {"target": ("column", True, None), "task": ("enum:classification,regression", False, None),
+                      "features": ("columns", False, None)},
     "feature_importance": {},
     "predict": {"rows": ("rows", True, None)},
 }
@@ -55,7 +57,7 @@ DESCRIPTIONS = {
     "business_performance": "spend, revenue, ROI, CAC and conversion rate per area or campaign, with the focus compared to the rest",
     "recommend": "evidence-based recommendation for an area (kind=where: next campaign; kind=increase: budget increase)",
     "budget_scenario": "what a budget change would mean under stated assumptions (not a forecast)",
-    "random_forest": "train and evaluate a Random Forest classifier or regressor for a target column",
+    "random_forest": "train and evaluate a Random Forest classifier or regressor for a target column; optional features restrict the predictors exactly",
     "feature_importance": "importance of each input in the most recently trained Random Forest",
     "predict": "predict the target for new rows with the most recently trained Random Forest",
 }
@@ -144,6 +146,21 @@ def check_supplied_inputs(rows: list[dict], message: str | None) -> None:
                 raise InvalidCall(f"predict: the value '{value}' for '{col}' was not given in your message")
 
 
+def resolve_column(name: Any, columns) -> str | None:
+    """The dataset's own name for `name`: the exact name if it exists; otherwise the single column that differs only
+    in letter case (product_code -> Product_Code). None if there is no such column. Several case-variants with no
+    exact match raise InvalidCall (ambiguous): Silt never guesses between them."""
+    if not isinstance(name, str):
+        return None
+    if name in columns:
+        return name
+    hits = [c for c in columns if isinstance(c, str) and c.casefold() == name.casefold()]
+    if len(hits) > 1:
+        raise InvalidCall(f"the column name {name!r} is ambiguous: it matches {', '.join(repr(h) for h in hits)} "
+                          "except for letter case; use the exact name")
+    return hits[0] if hits else None
+
+
 def validate_call(call: Any, df: pd.DataFrame, message: str | None = None) -> dict:
     """The call, cleaned, or InvalidCall with the reason. `message` is the
     user's message: prediction inputs must appear in it."""
@@ -175,10 +192,13 @@ def validate_call(call: Any, df: pd.DataFrame, message: str | None = None) -> di
             raise InvalidCall(f"compute_metric: '{clean['column']}' is not numeric, so {agg} does not apply")
     _role_guard(name, clean, df)
     if name == "predict":
+        rows = []
         for row in clean["rows"]:
-            unknown = [c for c in row if c not in df.columns]
+            unknown = [c for c in row if resolve_column(c, df.columns) is None]
             if unknown:
                 raise InvalidCall(f"predict: no column named {unknown[0]!r}")
+            rows.append({resolve_column(c, df.columns): v for c, v in row.items()})
+        clean["rows"] = rows
         check_supplied_inputs(clean["rows"], message)
     return {"tool": name, "args": clean}
 
@@ -186,8 +206,13 @@ def validate_call(call: Any, df: pd.DataFrame, message: str | None = None) -> di
 def _check(tool: str, arg: str, typ: str, kind: str | None, v: Any, df: pd.DataFrame) -> Any:
     where = f"{tool}.{arg}"
     if typ == "column":
-        if not isinstance(v, str) or v not in df.columns:
+        try:
+            resolved = resolve_column(v, df.columns)
+        except InvalidCall as e:
+            raise InvalidCall(f"{where}: {e}") from None
+        if resolved is None:
             raise InvalidCall(f"{where}: no column named {v!r}")
+        v = resolved
         if kind == "groupable":
             # a breakdown: categories, or a number with few distinct values (an hour of day, a year, a rating)
             if not (kind_of(df[v]) == "categorical" or (kind_of(df[v]) == "numeric" and df[v].nunique() <= 50)):
@@ -230,15 +255,41 @@ def _check(tool: str, arg: str, typ: str, kind: str | None, v: Any, df: pd.DataF
             raise InvalidCall(f"{where}: filters are a list")
         out = []
         for f in v:
-            if not isinstance(f, dict) or f.get("column") not in df.columns or f.get("op") not in OPS:
+            col = resolve_column(f.get("column"), df.columns) if isinstance(f, dict) else None
+            if col is None or f.get("op") not in OPS:
                 raise InvalidCall(f"{where}: each filter needs an existing column and an operator in {OPS}")
-            out.append({"column": f["column"], "op": f["op"], "value": f.get("value")})
+            period = _partial_date_period(df[col], f["op"], f.get("value"))
+            if period is not None:
+                # "stay_date == 2025-02" means the whole of February 2025, not its first day
+                out += [{"column": col, "op": ">=", "value": period[0]}, {"column": col, "op": "<", "value": period[1]}]
+                continue
+            out.append({"column": col, "op": f["op"], "value": f.get("value")})
         return out
     if typ == "rows":
         if not isinstance(v, list) or not all(isinstance(r, dict) for r in v) or len(v) > 50:
             raise InvalidCall(f"{where}: up to 50 rows, each an object of column -> value")
         return v
     raise InvalidCall(f"{where}: unsupported argument type {typ}")
+
+
+_PARTIAL_DATE = re.compile(r"^\s*(\d{4})(?:-(\d{1,2}))?\s*$")
+
+
+def _partial_date_period(s: pd.Series, op, value) -> tuple[str, str] | None:
+    """An equality filter on a date column whose value names a whole year ("2024") or month ("2025-02"): the
+    [start, next start) of that period. None for anything else (a full date, another operator, a non-date column)."""
+    if op != "==" or not isinstance(value, (str, int)) or not pd.api.types.is_datetime64_any_dtype(s):
+        return None
+    m = _PARTIAL_DATE.match(str(value))
+    if not m:
+        return None
+    y, mo = int(m.group(1)), m.group(2)
+    if mo is None:
+        return f"{y}-01-01", f"{y + 1}-01-01"
+    mo = int(mo)
+    if not 1 <= mo <= 12:
+        return None
+    return f"{y}-{mo:02d}-01", (f"{y + 1}-01-01" if mo == 12 else f"{y}-{mo + 1:02d}-01")
 
 
 # ------------------------------------------------------------------ executors --
@@ -257,8 +308,32 @@ def _filtered(df, filters):
     return me.apply_filters(df, filters) if filters else df
 
 
+def _scale_caveat(df, col, agg):
+    """A sentence for an average, total or middle of a column whose numbers may not be quantities (no digits, so every
+    figure in the answer stays one the calculation produced), or None."""
+    if not col or agg not in ("sum", "avg", "mean", "median") or col not in df.columns:
+        return None
+    from app import column_scale
+    scale = column_scale.classify(df, col)
+    if scale is None:
+        return None
+    if scale.kind == column_scale.UNCLEAR:
+        return (f"'{col}' holds a few whole numbers and its name does not say whether they are ratings, counts or category "
+                "codes; this figure assumes they are quantities. If they are codes, count and group by them instead.")
+    if scale.kind == column_scale.ORDINAL:
+        return f"'{col}' is an ordered scale, so this figure assumes its steps are equally spaced."
+    return None
+
+
 def _compute_metric(df, a, memory):
     agg, col, filters, group = a["aggregation"], a.get("column"), a.get("filters"), a.get("group_by")
+    if a.get("per"):                      # each one's records added up first, then averaged across them (app.analyst.per_entity)
+        from app.analyst import per_entity
+        from app.analyst.scope import valid_records
+        frame, excluded = valid_records(df, [col])
+        out = per_entity.compute(_filtered(frame, filters), a)
+        out["excluded"] = [x for x in excluded if not x.get("kept")]
+        return out
     from app.analyst.scope import valid_records
     excluded = []
     if col and agg not in ("count", "count_distinct") and col in df.columns:
@@ -280,7 +355,8 @@ def _compute_metric(df, a, memory):
             groups = [{"group": str(k), "value": f(g[col]), "rows": int(len(g))} for k, g in data.groupby(group)]
             total_groups = len(groups)
         else:
-            return {"aggregation": agg, "column": col, "value": f(data[col]), "rows": int(len(data)), "filters": filters or []}
+            return {"aggregation": agg, "column": col, "value": f(data[col]), "rows": int(len(data)), "filters": filters or [],
+                    "scale_note": _scale_caveat(df, col, agg)}
     else:
         formula = "count()" if agg == "count" and not col else f'{agg}("{col}")'
         r = me.evaluate(df, formula, filters or [], [group] if group else None, order=a.get("order", "desc"))
@@ -291,7 +367,7 @@ def _compute_metric(df, a, memory):
                 g_["value"] = None if g_.get("value") is None else int(round(g_["value"]))
         if not group:
             return {"aggregation": agg, "column": col, "value": r["value"], "rows": r["rows"], "filters": filters or [],
-                    "excluded": excluded}
+                    "excluded": excluded, "scale_note": _scale_caveat(df, col, agg)}
         groups = [{"group": str(g["key"][group]), "value": g["value"], "rows": g["rows"]} for g in r["groups"]]
         total_groups = r.get("groups_total", len(groups))
     rev = a.get("order", "desc") == "desc"
@@ -301,7 +377,7 @@ def _compute_metric(df, a, memory):
     return {"aggregation": agg, "column": col, "group_by": group, "groups": groups, "filters": filters or [],
             "excluded": excluded,
             "top": groups[0] if groups else None, "groups_total": total_groups, "tied_at_top": ties,
-            "no_group_value": no_group}
+            "no_group_value": no_group, "scale_note": _scale_caveat(df, col, agg)}
 
 
 def _describe_column(df, a, memory):
@@ -458,8 +534,8 @@ def _random_forest(df, a, memory):
     # Split and seed come from the user's own words for this turn (orchestrator.ml_options),
     # not from the planner: the planner's tool schema is unchanged.
     opts = memory.get("_ml_options") or {}
-    trained = ml.train(df, a["target"], a.get("task"), test_size=opts.get("test_size", ml.TEST_SIZE),
-                       seed=opts.get("seed", ml.SEED))
+    trained = ml.train(df, a["target"], a.get("task"), features=a.get("features"),
+                       test_size=opts.get("test_size", ml.TEST_SIZE), seed=opts.get("seed", ml.SEED))
     memory["model"] = trained
     return ml.public(trained)
 

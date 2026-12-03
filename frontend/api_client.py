@@ -76,8 +76,33 @@ def _expire_session() -> None:
         st.rerun()
 
 
+def client_ip() -> str | None:
+    """The visitor's address, for the API's per-visitor rate limits. Behind the reverse proxy the browser's address is
+    the last X-Forwarded-For entry -- the one the proxy itself added (Caddy replaces any the visitor sent); without
+    a proxy it is the connection's own address. None outside a browser session."""
+    import ipaddress
+    try:
+        fwd = st.context.headers.get("X-Forwarded-For")
+        candidates = [str(fwd).split(",")[-1].strip()] if isinstance(fwd, str) and fwd.strip() else []
+        if isinstance(st.context.ip_address, str):
+            candidates.append(st.context.ip_address)
+    except Exception:  # noqa: BLE001 - no browser session (tests, scripts)
+        return None
+    for ip in candidates:
+        try:
+            return str(ipaddress.ip_address(ip))
+        except ValueError:
+            continue
+    return None
+
+
+def _ip_header() -> dict:
+    ip = client_ip()
+    return {"X-Silt-Client-IP": ip} if ip else {}
+
+
 def _headers(with_team: bool = True) -> dict:
-    headers = {}
+    headers = _ip_header()
     token = st.session_state.get("auth_token")
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -111,7 +136,7 @@ def signup(email: str, password: str, display_name: str) -> dict:
     resp = requests.post(
         f"{BACKEND_BASE_URL}/api/auth/signup",
         json={"email": email, "password": password, "display_name": display_name},
-        timeout=TIMEOUT,
+        headers=_ip_header(), timeout=TIMEOUT,
     )
     return _handle(resp)
 
@@ -120,7 +145,7 @@ def login(email: str, password: str) -> dict:
     resp = requests.post(
         f"{BACKEND_BASE_URL}/api/auth/login",
         json={"email": email, "password": password},
-        timeout=TIMEOUT,
+        headers=_ip_header(), timeout=TIMEOUT,
     )
     return _handle(resp)
 
@@ -129,7 +154,7 @@ def google_exchange(email: str, name: str, email_verified: bool, secret: str) ->
     resp = requests.post(
         f"{BACKEND_BASE_URL}/api/auth/google-exchange",
         json={"email": email, "name": name, "email_verified": email_verified},
-        headers={"X-Internal-Secret": secret}, timeout=TIMEOUT,
+        headers={"X-Internal-Secret": secret, **_ip_header()}, timeout=TIMEOUT,
     )
     return _handle(resp)
 
@@ -594,14 +619,31 @@ def create_investigation(payload: dict) -> dict:
     return _post("/api/investigations", payload)
 
 
-def create_hypothesis_investigation(dataset_id: int, question: str) -> dict:
-    """Start a hypothesis-driven investigation of a free-text "why" question."""
-    return _post("/api/investigations/hypothesis", {"dataset_id": dataset_id, "question": question})
+def get_investigation_profile(dataset_id: int) -> dict:
+    """Columns, roles, possible analyses and example questions for a dataset."""
+    return _get(f"/api/investigations/datasets/{dataset_id}/profile", timeout=120)
 
 
-def ask_investigation(dataset_id: int, question: str) -> dict:
-    """Start a root-cause investigation of a free-text question; no model is used."""
-    return _post("/api/investigations/ask", {"dataset_id": dataset_id, "question": question})
+def _question_payload(dataset_id: int, question: str, parent_id: int | None) -> dict:
+    payload = {"dataset_id": dataset_id, "question": question}
+    if parent_id:
+        payload["parent_id"] = parent_id
+    return payload
+
+
+def preview_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """How a question would be read, or what has to be clarified. Runs nothing."""
+    return _post("/api/investigations/plan", _question_payload(dataset_id, question, parent_id))
+
+
+def create_hypothesis_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """Start an investigation in which a model proposes explanations and code tests them."""
+    return _post("/api/investigations/hypothesis", _question_payload(dataset_id, question, parent_id))
+
+
+def ask_investigation(dataset_id: int, question: str, parent_id: int | None = None) -> dict:
+    """Start an investigation of a free-text question; no model is used."""
+    return _post("/api/investigations/ask", _question_payload(dataset_id, question, parent_id))
 
 
 def list_investigations(limit: int = 50) -> dict:
@@ -671,6 +713,29 @@ def delete_copilot_session(session_id: int) -> None:
 
 def scenario_models() -> dict:
     return _get("/api/scenarios/models")
+
+
+def dataset_what_if(dataset_id: int, column: str, change_pct: float, aggregation: str = "sum",
+                    group_by: str | None = None, dataset_version: int | None = None) -> dict:
+    body = {"dataset_id": dataset_id, "column": column, "change_pct": change_pct, "aggregation": aggregation}
+    if group_by:
+        body["group_by"] = group_by
+    if dataset_version:
+        body["dataset_version"] = dataset_version
+    return _post("/api/scenarios/dataset-change", body, timeout=60)
+
+
+
+def dataset_predict(dataset_id: int, target: str, features: list[str], *, task: str | None = None,
+                    rows: list[dict] | None = None, test_size: float = 0.25, seed: int = 42,
+                    dataset_version: int | None = None) -> dict:
+    body = {"dataset_id": dataset_id, "target": target, "features": features,
+            "test_size": test_size, "seed": seed, "rows": rows or []}
+    if task:
+        body["task"] = task
+    if dataset_version:
+        body["dataset_version"] = dataset_version
+    return _post("/api/scenarios/dataset-predict", body, timeout=180)
 
 
 def scenario_baseline(dataset_id: int, model: str, mapping: dict, *, date_column: str | None = None, period: dict | None = None,

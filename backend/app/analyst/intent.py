@@ -188,6 +188,11 @@ def read(message: str, df: pd.DataFrame, prof: dict | None = None) -> Request:
     if hit is not None and hit[0] is df:
         return copy.deepcopy(hit[1])
     r = _read(message, df, prof)
+    if r.group is not None and r.group in r.denominators:
+        # the grouping column is never also the divisor: "mean adr per property" is the mean for each property (the
+        # same rule _read applies when the grouping is found first; here it may be found after the denominator)
+        r.denominators = [d for d in r.denominators if d != r.group]
+        r.per = bool(r.denominators)
     if len(_READ_CACHE) > 256:
         _READ_CACHE.clear()
     _READ_CACHE[key] = (df, copy.deepcopy(r))
@@ -223,7 +228,12 @@ def _read(message: str, df: pd.DataFrame, prof: dict | None = None) -> Request:
             continue
         w = re.sub(r"[^a-z0-9]+", " ", str(c).lower()).strip()
         from app.analyst.scope import _negated
-        if re.search(rf"\b{_GROUP_WORDS}\s+(?:\w+\s+){{0,2}}?{re.escape(w)}s?\b", low_g) and c not in [
+        split = re.sub(r"[^a-z0-9]+", " ", semantics._words(str(c))).split()  # noqa: SLF001
+        if len(split) >= 2 and split[-1] in ("code", "cd", "id"):
+            wp = rf"(?:{re.escape(w)}|{re.escape(' '.join(split[:-1]))})"    # "the depots" for depotCode
+        else:
+            wp = re.escape(w)
+        if re.search(rf"\b{_GROUP_WORDS}\s+(?:\w+\s+){{0,2}}?{wp}s?\b", low_g) and c not in [
                 x for x, v in named_values(df, message) if not _negated(message, v)]:   # "excluding East" still groups
             yes_no = roles[c]["role"] == "flag" and roles[c].get("positive") and not roles[c].get("positive_is_minority")
             if yes_no and not re.search(rf"\b(?:by|between|across|versus|vs)\s+{re.escape(w)}", low):
@@ -559,7 +569,7 @@ _CMP = ((r"at least|no less than|no fewer than|a minimum of|minimum of|>=|≥", 
 _CMP_ALT = "|".join(p for p, _ in _CMP)
 _NUMBER = r"[$£€₹]?\s*(-?\d[\d,]*(?:\.\d+)?)(?:\s*(k\b|m\b|%|percent\b))?"
 _COND = re.compile(rf"(?P<before>(?:[a-z_]+[\s-]+){{0,4}})(?P<neg>not\s+)?(?<![a-z])(?P<cmp>{_CMP_ALT})\s*{_NUMBER}"
-                   rf"(?P<after>(?:\s+[a-z_]+){{0,3}})", re.I)
+                   rf"(?P<after>(?:\s+(?!(?:and|or|but)\b)[a-z_]+){{0,3}})", re.I)   # never across "and more than 1000 reviews"
 _COND_TAIL = re.compile(rf"(?P<before>(?:[a-z_]+[\s-]+){{1,4}}?)(?:of\s+|is\s+|are\s+|was\s+|were\s+|=\s*)?{_NUMBER}\s+"
                         r"(?:or|and)\s+(?P<dir>more|above|over|higher|greater|up|less|fewer|below|under|lower)\b", re.I)
 _NOT_A_THRESHOLD = re.compile(r"^\s*(?:days?|weeks?|months?|years?|quarters?)\s+(?:ago|back|old)\b|^\s*(?:january|february|"
@@ -746,7 +756,8 @@ def _stated_share(message: str, df: pd.DataFrame, roles: dict, r: "Request", low
 
 _NAME_PREP = (r"(?:for|of|by|from|about|to|with|versus|vs\.?|than|against|in|at|only|just|except|excluding|including|"
               r"and|or|is|are|was|were|did|does|has|have|had)")
-_NAMED = re.compile(rf"\b{_NAME_PREP}\s+(?:the\s+)?((?:[A-Z][\w'’.-]*[A-Za-z])(?:\s+[A-Z][\w'’-]*[A-Za-z]){{0,3}})"
+# "Compare TCS and Accenture": the first name follows the comparison verb (capitalised at the start of a sentence)
+_NAMED = re.compile(rf"(?:\b{_NAME_PREP}|(?i:\b(?:compare|compared|comparing|between)))\s+(?:the\s+)?((?:[A-Z][\w'’.-]*[A-Za-z])(?:\s+[A-Z][\w'’-]*[A-Za-z]){{0,3}})"
                     r"(?:'s|’s)?")
 _KNOWN_NAMES = set("""january february march april may june july august september october november december jan feb mar
 apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur

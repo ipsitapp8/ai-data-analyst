@@ -167,6 +167,12 @@ def _answer_phrase(pending: dict, message: str, df: pd.DataFrame | None, origina
         return None                     # a complete question of its own: a new request, not an answer
     if exp == "choice":
         o = _match_option(message, opts)
+        if o is None and df is not None:
+            # "use total bill" for the offered `total_bill_inr`: a reply naming exactly one offered column picks it
+            from app.analyst.deliverables import measures_in
+            from app.analyst.semantics import profile
+            named = [c for c in measures_in(message, df, profile(df)) if c in opts]
+            o = named[0] if len(named) == 1 else None
         if o is None:
             return None
         if df is not None and o in map(str, df.columns):

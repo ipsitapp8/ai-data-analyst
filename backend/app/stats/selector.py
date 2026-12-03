@@ -48,7 +48,7 @@ ALIASES = {
     "chi_square": "chi_square", "chi-square": "chi_square", "chi2": "chi_square", "fisher": "fisher_exact",
     "fisher_exact": "fisher_exact", "z_test": "chi_square", "two_proportion_z": "chi_square",
     "anova": "welch_anova", "welch_anova": "welch_anova", "kruskal": "kruskal_wallis", "kruskal_wallis": "kruskal_wallis",
-    "pearson": "pearson", "spearman": "spearman", "regression": "ols_hc3", "ols": "ols_hc3",
+    "pearson": "pearson", "spearman": "spearman", "kendall": "kendall", "kendall_tau": "kendall", "regression": "ols_hc3", "ols": "ols_hc3",
 }
 
 
@@ -335,23 +335,29 @@ def two_groups(a: Any, b: Any, *, what: str, units: str | None = None, labels: t
 
 def paired(first: Any, second: Any, *, what: str, unit_name: str, units: str | None = None, estimand: str = "mean",
            suggested: Any = None, alpha: float | None = None, level: float | None = None, seed: int | None = None,
-           unmatched: int = 0) -> dict:
-    """Compare the same units measured twice (second minus first)."""
+           unmatched: int = 0, contrast: tuple[str, str] | None = None) -> dict:
+    """Compare the same units measured twice (second minus first). The two measurements are an earlier and a later
+    period unless `contrast` names them as (minuend, subtrahend), e.g. two scores recorded for the same record."""
     alpha, level, seed = _alpha(alpha), _level(level), config.STAT_SEED if seed is None else seed
     x, y = np.asarray(first, float), np.asarray(second, float)
     keep = np.isfinite(x) & np.isfinite(y)
     d = (y - x)[keep]
     desc = m.describe(d)
     typical = estimand == "typical"
+    kind = 'median' if typical else 'mean'
     common = dict(design="paired", units=units, alpha=alpha,
-                  estimand=f"{'median' if typical else 'mean'} change in {what} per {unit_name} (later minus earlier)",
+                  estimand=(f"{kind} difference between {what} per {unit_name} ({contrast[0]} minus {contrast[1]})" if contrast
+                            else f"{kind} change in {what} per {unit_name} (later minus earlier)"),
                   sample={"n": desc["n"], "pairs": desc["n"],
-                          "excluded": {"units_not_in_both_periods": unmatched, "missing": int((~keep).sum())},
-                          "exclusion_rule": f"only {unit_name} values present in both periods are compared"},
+                          "excluded": {"units_missing_a_measurement" if contrast else "units_not_in_both_periods": unmatched,
+                                       "missing": int((~keep).sum())},
+                          "exclusion_rule": (f"only {unit_name} values with both measurements are compared" if contrast else
+                                             f"only {unit_name} values present in both periods are compared")},
                   descriptives={"differences": desc}, limitations=list(LIMITS))
     if desc["n"] < 2:
-        return unavailable(method="none", method_label="no test", reason=f"at least 2 {unit_name} values must appear in "
-                           f"both periods ({desc['n']} do)", **common)
+        need = "have both measurements" if contrast else "appear in both periods"
+        return unavailable(method="none", method_label="no test",
+                           reason=f"at least 2 {unit_name} values must {need} ({desc['n']} do)", **common)
     if not desc["sd"]:
         return unavailable(method="none", method_label="no test", reason="every unit changed by exactly the same amount, "
                            "so the change is exact and there is nothing to test", estimate=float(d.mean()), **common)
@@ -580,8 +586,9 @@ def k_groups(groups: dict[str, Any], *, what: str, group_name: str, units: str |
     else:
         # Welch's F is permuted, not the classic F: with a small, variable group the classic F
         # rejected a true null in 31% of simulations (backend/evals/reports/permutation_audit_before.json).
-        res = st.permutation_test(arrays, m.welch_f_statistic, vectorized=True,
-                                  n_resamples=m._resamples(sum(len(v) for v in arrays)), alternative="greater",
+        pooled = sum(len(v) for v in arrays)
+        res = st.permutation_test(arrays, m.welch_f_statistic, vectorized=True, batch=m._batch(pooled),
+                                  n_resamples=m._resamples(pooled), alternative="greater",
                                   rng=np.random.default_rng(seed))
         method, label = "permutation_anova", "permutation one-way test of equal means (Welch's F permuted)"
         test = {"name": label, "statistic_name": "Welch's F", "statistic": float(res.statistic), "p_value": float(res.pvalue),
@@ -630,7 +637,7 @@ def correlation(x: Any, y: Any, *, x_name: str, y_name: str, estimand: str = "li
     frame = frame.dropna()
     xs, ys = frame["x"].to_numpy(float), frame["y"].to_numpy(float)
     dx, dy = m.describe(xs), m.describe(ys)
-    monotonic = estimand == "monotonic"
+    monotonic = estimand in ("monotonic", "concordance")
     common = dict(design="association", alpha=alpha, sample={"n": len(xs), "excluded": {"missing_or_non_numeric": missing},
                                                              "exclusion_rule": "rows missing either value are left out"},
                   descriptives={x_name: dx, y_name: dy}, limitations=list(LIMITS))
@@ -640,7 +647,13 @@ def correlation(x: Any, y: Any, *, x_name: str, y_name: str, estimand: str = "li
     if not dx["sd"] or not dy["sd"]:
         return unavailable(method="none", method_label="no test", estimand=name, reason="one of the variables does not vary", **common)
     outliers = dx["extreme_outliers"] + dy["extreme_outliers"]
-    if monotonic or outliers:
+    if estimand == "concordance":
+        method, label, pieces = "kendall", "Kendall rank correlation (tau-b)", m.kendall(xs, ys, level)
+        reasons = ["the values are few ordered levels with many ties, or Kendall's tau was asked for: it counts pairs of "
+                   "records that agree or disagree in order, and is adjusted for ties"]
+        rejected, why_not = [{"method": "pearson", "reason": "ordered levels are not equally spaced numbers"}], "ties are many"
+        estimand_text = f"concordance of {x_name} and {y_name} (Kendall's tau-b)"
+    elif monotonic or outliers:
         method, label, pieces = "spearman", "Spearman rank correlation", m.spearman(xs, ys, level)
         reasons = (["the question is about a monotonic relationship"] if monotonic else
                    [f"{outliers} extreme value(s) could dominate a Pearson correlation, so ranks are used"])
@@ -677,9 +690,12 @@ def level_shift(a: Any, b: Any, *, what: str, bucket: str, units: str | None = N
     its ordinary bucket-to-bucket variation?"""
     alpha, level, context = _alpha(alpha), _level(level), context or {}
     a, b = np.asarray(a, float), np.asarray(b, float)
+    # what one value of the series stands for: a "day with records" where quiet days were left out, so no sentence calls the
+    # figure per calendar day
+    per = (context.get("details") or {}).get("unit") or bucket
     common = dict(design="time_series", units=units, alpha=alpha, method="ols_newey_west",
                   method_label="difference in level with Newey-West standard errors",
-                  estimand=f"difference in {what} per {bucket} (later minus earlier)",
+                  estimand=f"difference in {what} per {per} (later minus earlier)",
                   sample={"n": len(a) + len(b), "groups": {"earlier": len(a), "later": len(b)}, "bucket": bucket,
                           "excluded": context.get("excluded", {}), "exclusion_rule": context.get("exclusion_rule", "")},
                   descriptives={"earlier": m.describe(a), "later": m.describe(b)},
@@ -707,9 +723,9 @@ def level_shift(a: Any, b: Any, *, what: str, bucket: str, units: str | None = N
         rejected_methods=[{"method": "welch_t", "reason": "assumes independent observations"}],
         estimate=fit["estimate"], interval={"low": fit["low"], "high": fit["high"], "level": level, "method": "t interval with Newey-West standard error"},
         test={"name": "t-test of the period difference (Newey-West)", "statistic_name": "t", "statistic": fit["statistic"],
-              "df": float(fit["df"]), "p_value": fit["p_value"], "null": f"the average {what} per {bucket} is the same in both periods",
+              "df": float(fit["df"]), "p_value": fit["p_value"], "null": f"the average {what} per {per} is the same in both periods",
               "alternative": "it differs (two-sided)"},
-        effects=[{"name": f"difference per {bucket}", "value": fit["estimate"], "units": units},
+        effects=[{"name": f"difference per {per}", "value": fit["estimate"], "units": units},
                  {"name": "relative difference, percent", "value": fit["estimate"] / abs(mean_a) * 100 if mean_a else None}],
         significant=fit["p_value"] < alpha, details={"lags": fit["lags"], "autocorrelation": r1, **context.get("details", {})}, **common)
 
@@ -802,9 +818,12 @@ def change_point(values: Any, labels: list[str], *, what: str, bucket: str, unit
 # -------------------------------------------------------------- regression --
 
 def adjusted_difference(y: Any, later: Any, controls: dict[str, Any], *, what: str, units: str | None = None,
-                        alpha: float | None = None, level: float | None = None) -> dict:
+                        alpha: float | None = None, level: float | None = None,
+                        groups: tuple[str, str] | None = None) -> dict:
     """The period difference in a row-level outcome, before and after holding
-    the control variables fixed (least squares, HC3 standard errors)."""
+    the control variables fixed (least squares, HC3 standard errors). With
+    `groups` = (reference, other), `later` marks the rows of `other` and the
+    difference is between those two groups rather than between two periods."""
     import pandas as pd
 
     alpha, level = _alpha(alpha), _level(level)
@@ -826,19 +845,23 @@ def adjusted_difference(y: Any, later: Any, controls: dict[str, Any], *, what: s
             dropped.append({"control": name, "reason": f"{levels} distinct values (more than {config.STAT_MAX_CONTROL_LEVELS})"})
         else:
             used.append(name)
+    sides = f"{groups[1]} and {groups[0]}" if groups else "the periods"
+    contrast = f"between {groups[1]} and {groups[0]} ({groups[1]} minus {groups[0]})" if groups else "between the periods"
+    term = f"difference between {groups[1]} and {groups[0]}" if groups else "period difference"
     common = dict(design="regression", units=units, alpha=alpha, method="ols_hc3",
                   method_label="least-squares regression with HC3 robust standard errors",
-                  estimand=f"difference in mean {what} between the periods, holding {', '.join(used) or 'nothing'} fixed",
+                  estimand=f"difference in mean {what} {contrast}, holding {', '.join(used) or 'nothing'} fixed",
                   sample={"n": int(len(frame)), "excluded": {"rows_with_missing_values": total - len(frame), "controls_dropped": dropped},
                           "exclusion_rule": "rows missing the outcome or any control are left out (complete cases)"},
                   limitations=[
                       "This is an adjusted association, not a causal estimate. It holds fixed only the listed variables; "
-                      "anything not in the dataset that changed between the periods is not accounted for (omitted-variable bias).",
-                      "The model is linear and additive: it assumes the period difference is the same within every level of the controls.",
+                      f"anything not in the dataset that {'differs' if groups else 'changed'} {contrast if groups else 'between the periods'} "
+                      "is not accounted for (omitted-variable bias).",
+                      f"The model is linear and additive: it assumes the {term} is the same within every level of the controls.",
                       FRAME_NOTE, BIAS_NOTE])
     if not used:
         return unavailable(reason="no usable control variable", **common)
-    cols, names = [np.ones(len(frame)), frame["__later"].to_numpy(float)], ["(intercept)", "later period"]
+    cols, names = [np.ones(len(frame)), frame["__later"].to_numpy(float)], ["(intercept)", groups[1] if groups else "later period"]
     reference = {}
     for name in used:
         if kinds[name] == "numeric":
@@ -856,7 +879,7 @@ def adjusted_difference(y: Any, later: Any, controls: dict[str, Any], *, what: s
         return unavailable(reason=f"{len(yv)} complete rows for {X.shape[1]} coefficients: at least {need} are needed "
                            f"({config.STAT_ROWS_PER_COEFFICIENT} per coefficient)", **common)
     if frame["__later"].nunique() < 2:
-        return unavailable(reason="all complete rows fall in one period", **common)
+        return unavailable(reason=f"all complete rows fall in one {'group' if groups else 'period'}", **common)
     try:
         fit = ts.ols(X, yv, cov="HC3")
         base = ts.ols(X[:, :2], yv, cov="HC3")
@@ -873,17 +896,19 @@ def adjusted_difference(y: Any, later: Any, controls: dict[str, Any], *, what: s
         warnings.append("the controls are nearly collinear, which makes the adjusted estimate unstable")
     resid_desc = m.describe(fit["resid"])
     return build(status="ok", selection=[
-        "the question is whether the period difference remains once other variables are held fixed, which needs a regression",
+        f"the question is whether the {term} remains once other variables are held fixed, which needs a regression",
         "HC3 standard errors are used because they do not assume the same variance in every group",
         f"categorical controls enter as indicators (reference levels: {reference})" if reference else "all controls are numeric"],
-        assumptions=[{"name": "linear, additive model", "status": "not_checked", "detail": "interactions between the period and the controls are not modelled"},
+        assumptions=[{"name": "linear, additive model", "status": "not_checked",
+                      "detail": f"interactions between the {'group' if groups else 'period'} and the controls are not modelled"},
                      {"name": "no omitted confounders", "status": "not_checked", "detail": "cannot be checked from the data"},
                      {"name": "residual outliers", "status": "violated" if resid_desc["extreme_outliers"] else "met",
                       "detail": f"{resid_desc['extreme_outliers']} extreme residual(s)"}, INDEPENDENCE],
         estimate=adj["estimate"], interval={"low": adj["low"], "high": adj["high"], "level": level, "method": "t interval with HC3 standard error"},
-        test={"name": "t-test of the adjusted period coefficient (HC3)", "statistic_name": "t", "statistic": adj["statistic"],
-              "df": float(adj["df"]), "p_value": adj["p_value"],
-              "null": f"mean {what} is the same in both periods once {', '.join(used)} is held fixed", "alternative": "it differs (two-sided)"},
+        test={"name": f"t-test of the adjusted {'group' if groups else 'period'} coefficient (HC3)", "statistic_name": "t",
+              "statistic": adj["statistic"], "df": float(adj["df"]), "p_value": adj["p_value"],
+              "null": f"mean {what} is the same in {sides if groups else 'both periods'} once {', '.join(used)} is held fixed",
+              "alternative": "it differs (two-sided)"},
         effects=[{"name": "adjusted difference", "value": adj["estimate"], "units": units},
                  {"name": "unadjusted difference", "value": raw["estimate"], "units": units,
                   "interval": {"low": raw["low"], "high": raw["high"], "level": level, "method": "t interval with HC3 standard error"}},

@@ -38,7 +38,9 @@ from typing import Any, Callable
 import pandas as pd
 
 from app import analysis_ops as ops
-from app import config, investigator, runtime, verification
+from app import config, investigator, revenue, runtime, verification
+from app import evidence as grading
+from app.dates import period_stamp_months
 from app.stats import result as stat_result
 from app.stats import selector as stat_select
 from app import metric_engine as me
@@ -242,10 +244,120 @@ def _rounded(value: Any) -> Any:
     return value
 
 
+# Words that assert a cause. Observed data can be consistent with an explanation; it cannot establish one.
+_CAUSAL = re.compile(r"\b(?:drove|(?<!-)driven|drives|driving|(?:main|key|primary|biggest|chief) drivers?|caus(?:e|ed|es|ing)|led to|"
+                     r"leads? to|due to|because|resulted (?:in|from)|results? from|responsible for|thanks to|owing to|triggered|"
+                     r"explains? why|attributable to|as a consequence)\b", re.IGNORECASE)
+_HEDGE = re.compile(r"(?i:\b(?:not|no|never|cannot|nor|neither|might|could|possibly|perhaps|whether|unclear|unknown)\b|n't\b)|\bmay\b")
+_ATTRIBUTES = re.compile(r"\b(?:account(?:s|ed)? for|contribut\w+|concentrat\w+|explain\w*|main(?:ly)?|primar\w+|largest|biggest|most of|"
+                         r"behind|reason)\b", re.IGNORECASE)
+_UP = re.compile(r"\b(?:increas\w*|rose|rise[sn]?|rising|grew|grow\w*|higher|more|went up)\b", re.IGNORECASE)
+_DOWN = re.compile(r"\b(?:decreas\w*|fell|fall\w*|drop\w*|declin\w*|lower|fewer|less|reduc\w*|cut|went down)\b", re.IGNORECASE)
+_ORDINARY_VALUES = {"yes", "no", "true", "false", "other", "none", "all", "new", "more", "less"}
+# Words for the things people count, and the identifier names that would record each of them.
+_ENTITIES = {"order": ("order", "invoice", "receipt", "basket"), "invoice": ("invoice",),
+             "transaction": ("transaction", "txn", "invoice", "order", "receipt"), "purchase": ("purchase", "invoice", "order"),
+             "customer": ("customer", "client", "buyer"), "client": ("client", "customer"), "visit": ("visit", "session"),
+             "booking": ("booking", "reservation"), "ticket": ("ticket",)}
+_ENTITY_WORD = re.compile(rf"\b({'|'.join(_ENTITIES)})s?\b", re.IGNORECASE)
+_ROW_COUNT = re.compile(r"count\(\)", re.IGNORECASE)
+_OPPOSITES = [{"increase", "decrease"}, {"count_driven", "value_driven"}, {"price_driven", "volume_driven"},
+              {"persists", "explained"}, {"positive", "negative"}]
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?;])\s+", text or "") if s.strip()]
+
+
+def causal_claim(text: str) -> str | None:
+    """The words with which a sentence asserts a cause, unless it denies or hedges it."""
+    for sentence in _sentences(text):
+        found = _CAUSAL.search(sentence)
+        if found and not _HEDGE.search(sentence[:found.start()]):
+            return found.group(0)
+    return None
+
+
+def _names(statement: str, values) -> list[str]:
+    return [v for v in values if len(v) >= 2 and v.lower() not in _ORDINARY_VALUES
+            and re.search(rf"(?<!\w){re.escape(v)}(?!\w)", statement, re.IGNORECASE)]
+
+
+def _quantity(analysis: dict) -> str:
+    """Which quantity an analysis is about, so that two proposals about it can be told apart from two about different ones."""
+    op, p = analysis["op"], analysis["params"]
+    params = {k: v for k, v in p.items() if k not in ("suggested_method", "estimand")}
+    if op == "distribution_shift":
+        op, params = "component_change", {"formula": f"avg({p['column']})"}
+    if op == "component_change":
+        params = {**params, "formula": re.sub(r"[\s\"']", "", str(params.get("formula", "")).lower()).replace("mean(", "avg(")}
+    if op == "correlation":
+        params = {**params, "x": min(p["x"], p["y"]), "y": max(p["x"], p["y"])}
+    return json.dumps([op, params], sort_keys=True, default=str)
+
+
+def tested_claim(analysis: dict, prediction: dict, metric: str) -> str:
+    """The claim that the analysis actually tests, written from the analysis itself."""
+    op, p, expect = analysis["op"], analysis["params"], prediction.get("expect")
+    where = " and ".join(f"{f['column']} {f['op']} {f['value']}" for f in p.get("filters") or [])
+    inside = f" (rows where {where})" if where else ""
+    moved = {"decrease": "decreased", "increase": "increased"}.get(expect, str(expect))
+    if op == "component_change":
+        counted = "the number of records (rows)" if _ROW_COUNT.fullmatch(str(p["formula"]).replace(" ", "")) else p["formula"]
+        return f"{counted}{inside} {moved} between the periods"
+    if op == "distribution_shift":
+        return f"the mean of {p['column']} {moved} between the periods"
+    if op == "share_change":
+        return f"the share of rows where {where} {moved}"
+    if op == "segment_contribution":
+        target = f"{p['dimension']} = {p['segment']}" if p.get("segment") else f"one segment of {p['dimension']}"
+        return f"the change in {metric}{inside} is concentrated in {target}"
+    if op == "mix_shift":
+        return f"the average value moved because the mix across {p['dimension']} shifted"
+    if op in ("driver_decomposition", "price_volume"):
+        part = {"count_driven": "the number of rows", "value_driven": "the value per row", "price_driven": "price",
+                "volume_driven": "volume"}.get(expect, str(expect))
+        return f"most of the change in {metric} comes from {part}"
+    if op == "level_shift":
+        return f"the level of {p.get('formula') or metric} {moved} by more than its ordinary variation"
+    if op == "paired_change":
+        return f"{metric} {moved} for the typical {p['unit']}"
+    if op == "composition_change":
+        return f"the share of rows across {p['dimension']} changed"
+    if op == "group_difference":
+        return f"mean {p['outcome']} differs between {p['dimension']} groups"
+    if op == "correlation":
+        return f"{p['x']} and {p['y']} have a {expect} association"
+    if op == "adjusted_change":
+        return f"the period difference in {p['outcome']} {expect} once {', '.join(p['controls'])} is held fixed"
+    return {"period_coverage": "the two periods are not comparable", "data_quality": "data problems could produce the change",
+            "pre_trend": f"{metric} was already moving before the later period",
+            "change_point": f"{metric} shifted abruptly"}.get(op, f"{op}: {expect}")
+
+
 def _fmt(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+
+
+def _multiplies_totals(formula_text: str) -> bool:
+    """Whether a formula multiplies one aggregate by another (an average price by a total quantity, say), which is not
+    the total of anything the records hold."""
+    try:
+        tree = me.parse_formula(formula_text).tree
+    except me.FormulaError:
+        return False
+
+    def aggregates(node) -> bool:
+        return node[0] == "agg" or any(aggregates(part) for part in node[1:] if isinstance(part, tuple))
+
+    def walk(node) -> bool:
+        if node[0] == "bin" and node[1] == "*" and aggregates(node[2]) and aggregates(node[3]):
+            return True
+        return node[0] != "agg" and any(walk(part) for part in node[1:] if isinstance(part, tuple))
+
+    return walk(tree)
 
 
 class HypothesisEngine:
@@ -253,8 +365,10 @@ class HypothesisEngine:
                  approved_metrics: list[dict] | None = None, dq_messages: list[str] | None = None,
                  store: MemoryStore | None = None, budget: Budget | None = None,
                  progress: Callable[[str], None] | None = None, checkpoint: Callable[[], None] | None = None,
-                 provenance: dict | None = None):
+                 provenance: dict | None = None, carried: dict | None = None):
         self.question, self.df, self.profile = question, df, profile
+        # a follow-up: the metric, filters, date column and periods resolved from the question before and this one
+        self.carried = carried
         self.call_model = call_model
         self.approved_metrics = approved_metrics or []
         self.dq_messages = dq_messages or []
@@ -328,6 +442,11 @@ class HypothesisEngine:
         approved = "\n".join(f"- {m['name']}: {m['formula']}" for m in self.approved_metrics) or "(none)"
         user = (f"Question: {self.question}\n\nApproved metric definitions that match this question (use these, do not "
                 f"redefine them):\n{approved}\n\nDataset profile:\n{self._columns_text()}\n")
+        carried = self.carried or {}
+        if carried:
+            user += ("\nThis question follows an earlier investigation. Keep this framing: "
+                     + json.dumps({k: carried[k] for k in ("formula", "filters", "time_column", "period_a", "period_b")
+                                   if k in carried}, default=str) + "\n")
         raw = self._ask("submit_understanding", UNDERSTANDING_SCHEMA, prompts.HYP_UNDERSTAND_SYSTEM, user,
                         "Submit the structured reading of the question.") or {}
         assumptions = [str(a)[:300] for a in (raw.get("assumptions") or [])][:8]
@@ -339,9 +458,25 @@ class HypothesisEngine:
             m = self.approved_metrics[0]
             formula_text, label, base_filters = m["formula"], m["name"], list(m.get("filters") or [])
             formula_source = f"approved metric '{m['name']}' (version {m.get('current_version')})"
+        elif carried:
+            formula_text, label, base_filters = carried["formula"], carried["label"], list(carried.get("filters") or [])
+            formula_source = "carried over from the question before"
         else:
             formula_text, label, base_filters = str(raw.get("metric_formula") or ""), str(raw.get("metric_label") or ""), []
             formula_source = "proposed by the model from the question and validated against the schema"
+        if carried:
+            raw = {**raw, "population_filters": [], "time_column": carried["time_column"],
+                   **{k: carried[k] for k in ("period_a", "period_b") if k in carried}}
+        # Revenue with no approved definition is settled by code from the dataset's own columns, whatever the model
+        # proposed: a model that multiplies an average price by a total quantity has proposed a different number.
+        money = None if self.approved_metrics or carried else revenue.for_question(self.df, self.profile, self.question)
+        if money is not None and (money.recorded is None or _multiplies_totals(formula_text)):
+            if not money.ok:
+                raise CannotInvestigate(money.problem)
+            formula_text, label = money.formula, money.label
+            formula_source = ("the recorded amounts of this dataset" if money.recorded else
+                              "calculated record by record from the dataset's columns")
+            assumptions += money.notes
         formula = None
         try:
             formula = me.parse_formula(formula_text)
@@ -353,7 +488,7 @@ class HypothesisEngine:
         except me.FormulaError:
             formula = None
         if formula is None:
-            spec = investigator.infer_spec(self.profile, self.question, self.approved_metrics)
+            spec = investigator.infer_spec(self.profile, self.question, self.approved_metrics, self.df)
             if spec is None:
                 raise CannotInvestigate(investigator.metric_problem(self.profile, self.question) or
                                         "No metric could be identified from the question on this dataset. "
@@ -375,7 +510,12 @@ class HypothesisEngine:
             assumptions.append(f"The date column was taken to be '{time_column}' (the dataset has {len(time_cols)}).")
 
         period_a, period_b, source = self._periods(raw, time_column, base_filters)
-        dims_allowed = investigator.candidate_dimensions(self.profile, {time_column, *formula.columns})
+        if "period_a" in carried and source == "stated in the question":
+            source = "carried over from the question before"
+        # a column filtered to one value cannot divide the change: that one value would "account for" all of it
+        held = {f.get("column") for f in base_filters if f.get("op") == "=="}
+        dims_allowed = investigator.breakdown_dimensions(self.profile, {time_column, *formula.columns, *held}, self.question,
+                                                         formula.is_additive)
         proposed_dims = [d for d in (raw.get("dimensions") or []) if d in dims_allowed]
         understanding = {
             "question": self.question, "metric": {"label": label, "formula": formula.text, "source": formula_source,
@@ -505,6 +645,14 @@ class HypothesisEngine:
             footer = "\nLimitations of the methods used:\n" + "\n".join(f"- {', '.join(ids)}: {text}" for text, ids in cautions.items())
         return "\n".join(lines)[:max(0, 9000 - len(footer))] + footer
 
+    def _row_units(self) -> str:
+        """What the model is told when a row is not one order, customer and so on."""
+        columns = dict.fromkeys(c for c in map(self._repeating_identifier, _ENTITIES) if c)
+        if not columns:
+            return ""
+        return ("A row is one record. These columns repeat across rows, so count() does not count what they identify: "
+                + ", ".join(columns) + ". To count those, use count_distinct(\"column\") as the formula.\n\n")
+
     def generate_hypotheses(self) -> None:
         from app.agents import prompts
 
@@ -513,7 +661,7 @@ class HypothesisEngine:
                 f"Earlier period: {u['period_a']}   Later period: {u['period_b']}   Date column: {u['time_column']}\n"
                 f"Columns usable as segment dimensions: {u['available_dimensions']}\n\n"
                 f"Facts already computed (real results):\n{self._facts_for_prompt()}\n\n"
-                f"Dataset profile:\n{self._columns_text()}\n\nAvailable analyses:\n{ops.CATALOGUE}\n"
+                f"Dataset profile:\n{self._columns_text()}\n\n{self._row_units()}Available analyses:\n{ops.CATALOGUE}\n"
                 f"Propose at most {config.HYP_MAX_HYPOTHESES} distinct, testable hypotheses.")
         raw = self._ask("submit_hypotheses", HYPOTHESES_SCHEMA, prompts.HYP_GENERATE_SYSTEM, user,
                         "Submit hypotheses, each with the one analysis that would test it.")
@@ -540,8 +688,12 @@ class HypothesisEngine:
             try:
                 analysis = ops.normalize(item.get("analysis"), self.ctx)
                 prediction = ops.validate_prediction(analysis["op"], item.get("prediction"))
+                analysis, mismatch = self._match_statement(statement, analysis, prediction)
             except ops.OpError as e:
                 self.rejected.append({"statement": statement, "reason": f"untestable ({e.code}): {e}"})
+                continue
+            if mismatch:
+                self.rejected.append({"statement": statement, "reason": mismatch})
                 continue
             key = _norm_statement(statement)
             test_key = (ops.signature(analysis), prediction["expect"])
@@ -562,9 +714,66 @@ class HypothesisEngine:
         for dropped in accepted[config.HYP_MAX_HYPOTHESES:]:
             self.rejected.append({"statement": dropped["statement"], "reason": "over the hypothesis limit (lower priority)"})
         for i, h in enumerate(accepted[:config.HYP_MAX_HYPOTHESES], start=1):
-            hyp = {"id": f"H{i}", **h, "status": PROPOSED, "evidence": [], "reasons": [], "effect": {}}
+            tested = tested_claim(h["analysis"], h["prediction"], self.understanding["metric"]["label"])
+            hyp = {"id": f"H{i}", **h, "tested_as": tested, "status": PROPOSED, "evidence": [], "reasons": [], "effect": {}}
+            claim = causal_claim(h["statement"])
+            if claim:
+                self._reword(hyp, f"The proposed wording asserts a cause ('{claim}'). The test shows only whether the data "
+                                  f"is consistent with this: {tested}.")
+            self._reword(hyp, self._rows_are_not(h["statement"], h["analysis"], h["prediction"]))
             self.hypotheses.append(hyp)
             self.store.save_hypothesis(hyp)
+
+    @staticmethod
+    def _reword(hyp: dict, note: str | None) -> None:
+        """Where the proposed sentence says more than, or something other than, what was tested, the report shows what was
+        tested and quotes the sentence beside it with the reason."""
+        if note and note not in hyp.get("wording_note", ""):
+            hyp["wording_note"] = f"{hyp.get('wording_note', '')} {note}".strip()
+
+    def _repeating_identifier(self, noun: str) -> str | None:
+        """The column that identifies this kind of thing, when its values repeat across rows -- so that a row is not one
+        of them. None when there is no such column, or when one of them is different on every row."""
+        pattern = re.compile(rf"(?:{'|'.join(_ENTITIES[noun])})s?(?:id|no|num|number|code|ref|key)?")
+        found = [c for c in self.df.columns if pattern.fullmatch(re.sub(r"[^a-z]", "", str(c).lower()))]
+        repeats = [c for c in found if self.df[c].nunique() < self.df[c].notna().sum()]
+        return str(repeats[0]) if repeats and len(repeats) == len(found) else None
+
+    def _rows_are_not(self, statement: str, analysis: dict, prediction: dict) -> str | None:
+        """A sentence about orders or customers, tested by counting rows of a file where one of those spans many rows."""
+        op, params = analysis["op"], analysis["params"]
+        counts_rows = (op == "share_change"
+                       or (op == "component_change" and _ROW_COUNT.search(str(params.get("formula", "")).replace(" ", "")))
+                       or (op == "driver_decomposition" and prediction.get("expect") in ("count_driven", "value_driven")))
+        if not counts_rows:
+            return None
+        for found in _ENTITY_WORD.finditer(statement):
+            noun = found.group(1).lower()
+            column = self._repeating_identifier(noun)
+            if column:
+                return (f"The test counts rows of the file, not {noun}s: {column} repeats across rows, so one row is not one "
+                        f"{noun}. This result says nothing about the number of {noun}s.")
+        return None
+
+    def _match_statement(self, statement: str, analysis: dict, prediction: dict) -> tuple[dict, str]:
+        """A verdict is attached to a sentence, so the analysis must test what the sentence says. A segment the sentence
+        names is the one tested; a sentence about a different segment, or about the opposite direction, is refused."""
+        op, params = analysis["op"], analysis["params"]
+        if op == "segment_contribution":
+            values = self.df[params["dimension"]].dropna().astype(str).unique()[:500]
+            named = _names(statement, values)
+            segment = params.get("segment")
+            if segment and named and str(segment).lower() not in {v.lower() for v in named}:
+                return analysis, f"the statement is about {named[0]} but the analysis tests {segment}"
+            if not segment and len(named) == 1:
+                analysis = ops.normalize({"op": op, "params": {**params, "segment": named[0]}}, self.ctx)
+        expect = prediction.get("expect")
+        if op in ("component_change", "distribution_shift", "share_change") and expect in ("increase", "decrease"):
+            up, down = bool(_UP.search(statement)), bool(_DOWN.search(statement))
+            if (up and not down and expect == "decrease") or (down and not up and expect == "increase"):
+                return analysis, (f"the statement speaks of {'a rise' if up else 'a fall'} but the prediction tests "
+                                  f"{'a fall' if expect == 'decrease' else 'a rise'}")
+        return analysis, ""
 
     # ------------------------------------------------------------ D. evaluate --
 
@@ -613,7 +822,70 @@ class HypothesisEngine:
             hyp["reasons"].insert(0, "the evidence points both ways")
         effects = [e["effect"] for e in judged if e.get("effect")]
         hyp["effect"] = effects[0] if effects else {}
+        share, base = hyp["effect"].get("value"), hyp["effect"].get("base_share")
+        if hyp["status"] == WEAKENED and hyp["analysis"]["op"] == "segment_contribution" and base is not None \
+                and share is not None and share >= config.HYP_STRONG_SHARE:
+            p = hyp["analysis"]["params"]
+            self._reword(hyp, f"{p['dimension']} = {p.get('segment')} does account for a large part of the change, but about "
+                              "as much as its size would suggest. What is weakened is that it takes more than its share.")
         self.store.save_hypothesis(hyp)
+
+    def _reconcile_verdicts(self) -> None:
+        """Verdicts about one quantity must be able to be true together. The same claim supported by one test and weakened
+        by another, or opposite claims both supported, leaves every one of them unsettled."""
+        about: dict[str, list[dict]] = {}
+        for h in self.hypotheses:
+            if h["status"] in (SUPPORTED, WEAKENED):
+                about.setdefault(_quantity(h["analysis"]), []).append(h)
+        for group in about.values():
+            clashing: dict[str, dict] = {}
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    ea, eb = a["prediction"]["expect"], b["prediction"]["expect"]
+                    same_claim_split = ea == eb and a["status"] != b["status"]
+                    opposites_both_hold = {ea, eb} in _OPPOSITES and a["status"] == b["status"] == SUPPORTED
+                    if same_claim_split or opposites_both_hold:
+                        clashing[a["id"]], clashing[b["id"]] = a, b
+            for h in clashing.values():
+                h["status"] = INCONCLUSIVE
+                others = ", ".join(k for k in sorted(clashing) if k != h["id"])
+                h["reasons"] = [f"the tests of this quantity disagree (see {others}), so no verdict is given"] + h["reasons"]
+                self.store.save_hypothesis(h)
+
+    def _calibrate(self, totals: dict) -> None:
+        """Grade every judged hypothesis, and take "supported" away from one that only says where a change sits when the
+        change itself may be ordinary variation and nothing about that part was shown to be more."""
+        series = next((a["result"]["facts"].get("stat") for a in self.analyses
+                       if a["requested_by"] == "baseline" and a["op"] == "level_shift" and a["status"] == "ok"), None)
+        series = series if series and series.get("status") == "ok" else None
+        by_id = {a["id"]: a for a in self.analyses}
+        pct = totals.get("like_for_like_pct") if totals.get("length_adjusted") else totals.get("change_pct")
+        for h in self.hypotheses:
+            if h["status"] not in (SUPPORTED, WEAKENED, INCONCLUSIVE) or h["analysis"]["op"] in ops.DATA_INTEGRITY_OPS:
+                continue
+            used = [by_id[e["analysis_id"]] for e in h["evidence"]
+                    if e.get("role", "test") == "test" and e.get("analysis_id") in by_id and by_id[e["analysis_id"]]["status"] == "ok"]
+            own = next((s for a in used if (s := a["result"]["facts"].get("stat")) and s.get("status") == "ok" and s.get("test")), None)
+            if own is not None:
+                statistical = "clear" if ops._sig(own) else "within_variation"
+            elif series is not None:
+                statistical = "clear_overall" if series["significant"] else "within_variation"
+            else:
+                statistical = "not_tested"
+            effect = h.get("effect") or {}
+            share = effect.get("value") if str(effect.get("measure", "")).startswith("share") else None
+            size = effect.get("value") if effect.get("measure") == "relative change, percent" else pct
+            practical = "not_assessed" if size is None else "material" if abs(size) >= config.HYP_MATERIAL_PCT else "small"
+            few = [a for a in used if 0 < min(a["result"].get("rows_a") or 0, a["result"].get("rows_b") or 0) < config.HYP_MIN_ROWS]
+            grades = grading.grade(statistical=statistical, practical=practical, share=share,
+                                    problems=["few rows in one of the periods"] if few else [])
+            h["effect"] = {**effect, "grades": grades}
+            if h["status"] == SUPPORTED and statistical == "within_variation":
+                h["status"] = INCONCLUSIVE
+                h["effect"]["consistent_only"] = True
+                h["reasons"] = h["reasons"] + ["the measurement points this way, but the difference is within ordinary variation, "
+                                               "so it may be noise"]
+            self.store.save_hypothesis(h)
 
     # --------------------------------------------------------------- E. adapt --
 
@@ -721,7 +993,9 @@ class HypothesisEngine:
                     f"Hypotheses and their current status:\n{self._state_for_prompt()}\n\n"
                     f"Analyses already executed (do not repeat an equivalent one):\n{self._facts_for_prompt()}\n\n"
                     f"Available analyses:\n{ops.CATALOGUE_BRIEF}\n"
-                    "Choose the single analysis most likely to distinguish the competing hypotheses, or stop.")
+                    "Choose the single analysis most likely to distinguish the competing hypotheses, or stop.\n"
+                    'To analyze, give "analysis" as {"op": "<analysis name>", "params": {...}} and "prediction" as '
+                    '{"expect": "<one of the values listed for that analysis>"}.')
             step = self._ask("submit_next_step", NEXT_STEP_SCHEMA, prompts.HYP_NEXT_SYSTEM, user,
                              "Choose the next analysis, or stop.")
             if step is None:
@@ -770,25 +1044,47 @@ class HypothesisEngine:
 
     # ------------------------------------------------------------- F. report --
 
+    def _only_length(self, facts: dict) -> bool:
+        """The periods differ only in length, which the comparison already allows for."""
+        issues = facts.get("issues") or []
+        return bool(issues) and self.ctx.scale_for(self.ctx.formula) != 1.0 and all("different lengths" in i for i in issues)
+
     def _determination(self, totals: dict) -> dict:
         supported = [h for h in self.hypotheses if h["status"] == SUPPORTED]
-        integrity = [h for h in supported if h["analysis"]["op"] in ops.DATA_INTEGRITY_OPS]
-        baseline_integrity = [a for a in self.analyses if a["requested_by"] == "baseline" and a["status"] == "ok"
+        by_id = {a["id"]: a for a in self.analyses}
+        length_only = {a["id"] for a in self.analyses if a["op"] == "period_coverage" and a["status"] == "ok"
+                       and self._only_length(a["result"]["facts"])}
+        integrity = [h for h in supported if h["analysis"]["op"] in ops.DATA_INTEGRITY_OPS
+                     and not any(e.get("analysis_id") in length_only for e in h["evidence"] if e.get("analysis_id") in by_id)]
+        baseline_integrity = [a for a in self.analyses if a["requested_by"] == "baseline" and a["status"] == "ok" and a["id"] not in length_only
                               and (a["result"]["facts"].get("incomplete") or a["result"]["facts"].get("issues_present"))]
-        pct = totals.get("change_pct")
+        pct, change = totals.get("change_pct"), totals.get("change")
+        if totals.get("length_adjusted"):
+            pct, change = totals.get("like_for_like_pct"), totals.get("like_for_like_change")
         if not any(a["op"] == "metric_change" for a in self.analyses):
             return {"code": "not_measured",
                     "text": "The investigation stopped before the metric was measured, so nothing can be said about the change."}
         if totals.get("a") is None or totals.get("b") is None:
             return {"code": "no_metric_value", "text": "The metric has no value in one of the two periods, so no change could be measured."}
-        if totals["change"] == 0 or (pct is not None and abs(pct) < investigator.MATERIAL_CHANGE_PCT):
+        if change == 0 or (pct is not None and abs(pct) < investigator.MATERIAL_CHANGE_PCT):
             return {"code": "no_material_change",
-                    "text": f"The metric moved by less than {investigator.MATERIAL_CHANGE_PCT:g}% between the periods; there is no material change to explain."}
+                    "text": (f"Per day of period length the metric moved by less than {investigator.MATERIAL_CHANGE_PCT:g}%: the difference "
+                             "in the totals is the difference in length, and there is no material change to explain."
+                             if totals.get("length_adjusted") else
+                             f"The metric moved by less than {investigator.MATERIAL_CHANGE_PCT:g}% between the periods; there is no material change to explain.")}
         if integrity or baseline_integrity:
             return {"code": "data_cannot_support_conclusion",
                     "text": "The cause could not be determined: the comparison itself is unreliable (incomplete periods or "
                             "data-quality problems), so the change may be an artefact of the data rather than of the business."}
         business = [h for h in supported if h["analysis"]["op"] not in ops.DATA_INTEGRITY_OPS]
+        series = next((a["result"]["facts"].get("stat") for a in self.analyses
+                       if a["requested_by"] == "baseline" and a["op"] == "level_shift" and a["status"] == "ok"), None)
+        matching = business + [h for h in self.hypotheses if (h.get("effect") or {}).get("consistent_only")
+                               and h["status"] != SUPPORTED]
+        if matching and series and series["status"] == "ok" and series["significant"] is False:
+            return {"code": "within_ordinary_variation",
+                    "text": f"{len(matching)} hypothesis(es) match where the change sits, but taken as a series the difference between "
+                            "the periods is within the metric's ordinary variation, so they may be describing noise."}
         if business:
             return {"code": "explanations_supported",
                     "text": f"{len(business)} hypothesis(es) are supported by the data. They describe where the change is; "
@@ -799,11 +1095,31 @@ class HypothesisEngine:
     def _numbers_pool(self, totals: dict) -> list[float]:
         pool = verification.extract_numbers([a["result"] for a in self.analyses if a["status"] == "ok"])
         pool += verification.extract_numbers(totals)
+        # the shares a verdict was reached on ("accounts for 149% of the change") are computed here too
+        pool += [float(h["effect"]["value"]) for h in self.hypotheses if isinstance((h.get("effect") or {}).get("value"), (int, float))]
         pool += derived_numbers(pool)
         # Thresholds a faithful sentence may quote: "p < 0.001", "at the 0.05 level", "95% interval".
         pool += [0.001, config.HYP_SIGNIFICANCE_ALPHA, config.STAT_CONFIDENCE_LEVEL * 100, config.HYP_MATERIAL_PCT]
         pool += [float(len(self.hypotheses)), float(len([h for h in self.hypotheses if h["status"] == SUPPORTED]))]
         return pool
+
+    def _opening_notes(self, totals: dict) -> str:
+        """What must be said first, whoever words the summary: a premise the data contradicts, and unequal periods."""
+        if totals.get("a") is None or totals.get("b") is None:
+            return ""
+        label = self.understanding["metric"]["label"]
+        adjusted = totals.get("length_adjusted")
+        change = totals.get("like_for_like_change") if adjusted else totals.get("change")
+        notes = []
+        wrong = investigator._asked_the_other_way(self.question, change) if change else None
+        if wrong:
+            notes.append(f"The question speaks of {wrong}, but {label} {'rose' if change > 0 else 'fell'} "
+                         f"{'per day of period length' if adjusted else 'between these periods'}.")
+        if adjusted:
+            pct = f" ({totals['like_for_like_pct']:+.1f}%)" if totals.get("like_for_like_pct") is not None else ""
+            notes.append(f"The periods are {_fmt(totals['days_a'])} and {_fmt(totals['days_b'])} days long, so they are compared per "
+                         f"calendar day: {label} went from {_fmt(totals['per_day_a'])} to {_fmt(totals['per_day_b'])} a day{pct}.")
+        return " ".join(notes)
 
     def _template_summary(self, totals: dict, determination: dict) -> str:
         label = self.understanding["metric"]["label"]
@@ -811,10 +1127,44 @@ class HypothesisEngine:
             return determination["text"]
         direction = "rose" if totals["change"] > 0 else "fell" if totals["change"] < 0 else "did not change"
         pct = f" ({totals['change_pct']:+.1f}%)" if totals.get("change_pct") is not None else ""
-        text = f"{label} {direction} from {_fmt(totals['a'])} to {_fmt(totals['b'])}{pct}. {determination['text']}"
-        for h in [h for h in self.hypotheses if h["status"] == SUPPORTED][:3]:
-            text += f" Supported: {h['statement']} ({h['reasons'][0] if h['reasons'] else 'see evidence'})."
-        return text
+        subject = f"In the recorded totals, {label}" if totals.get("length_adjusted") else label
+        text = f"{subject} {direction} from {_fmt(totals['a'])} to {_fmt(totals['b'])}{pct}. {determination['text']}"
+        for h in [h for h in self.hypotheses
+                  if h["status"] == SUPPORTED or (h.get("effect") or {}).get("consistent_only")][:3]:
+            claim = h.get("tested_as") if h.get("wording_note") else h["statement"]
+            lead = ("Matches where the change sits, though it may be noise"
+                    if h["status"] != SUPPORTED or determination["code"] == "within_ordinary_variation" else "Supported")
+            text += f" {lead}: {claim} ({h['reasons'][0] if h['reasons'] else 'see evidence'})."
+        # first, because the recorded totals that follow differ partly or wholly through length alone
+        return f"{self._opening_notes(totals)} {text}".strip()
+
+    def _unsupported_attribution(self, text: str) -> str | None:
+        """A sentence that pins the change on a segment whose own test did not support that."""
+        supported = {str(h["analysis"]["params"].get("segment", "")).lower() for h in self.hypotheses if h["status"] == SUPPORTED}
+        for h in self.hypotheses:
+            segment = str(h["analysis"]["params"].get("segment") or "")
+            if h["status"] == SUPPORTED or not segment or segment.lower() in supported:
+                continue
+            for sentence in _sentences(text):
+                found = _ATTRIBUTES.search(sentence)
+                if found and _names(sentence, [segment]) and not _HEDGE.search(sentence):
+                    return (f"the model's summary attributed the change to {segment}, which the test did not support "
+                            f"({h['id']}: {h['status']})")
+        return None
+
+    def _miscounted(self, text: str) -> str | None:
+        """A summary that speaks of how many orders or customers there were, when only rows were counted."""
+        counted = json.dumps([a["params"] for a in self.analyses], default=str)
+        for sentence in _sentences(text):
+            for found in re.finditer(rf"\b(?:number|count|volume) of (?:\w+ )?({'|'.join(_ENTITIES)})s?\b|"
+                                     rf"\b({'|'.join(_ENTITIES)}) (?:count|volume)\b|"
+                                     rf"\b(?:more|fewer) ({'|'.join(_ENTITIES)})s\b", sentence, re.IGNORECASE):
+                noun = next(g for g in found.groups() if g).lower()
+                column = self._repeating_identifier(noun)
+                if column and f"count_distinct({column.lower()}" not in re.sub(r"[\\\"' ]", "", counted.lower()):
+                    return (f"the model's summary spoke of the number of {noun}s, but rows were counted and {column} repeats "
+                            "across rows")
+        return None
 
     def _write_summary(self, totals: dict, determination: dict) -> dict:
         from app.agents import prompts
@@ -843,9 +1193,16 @@ class HypothesisEngine:
         if unsupported:
             return {**fallback, "rejected_reason": "the model's summary contained numbers that no executed analysis produced: "
                                                    + ", ".join(unsupported[:6])}
-        if determination["code"] != "explanations_supported" and re.search(
-                r"\b(the cause (is|was)|was caused by|because of|due to)\b", text, re.IGNORECASE):
-            return {**fallback, "rejected_reason": "the model's summary asserted a cause although none was determined"}
+        claim = causal_claim(text)
+        if claim:
+            return {**fallback, "rejected_reason": f"the model's summary asserted a cause ('{claim}'), which this evidence cannot "
+                                                   "establish"}
+        miscounted = self._miscounted(text)
+        if miscounted:
+            return {**fallback, "rejected_reason": miscounted}
+        misattributed = self._unsupported_attribution(text)
+        if misattributed:
+            return {**fallback, "rejected_reason": misattributed}
 
         def grounded(lines) -> list[str]:
             """Explanations and suggestions are wording, not findings: a line carrying a figure
@@ -853,10 +1210,14 @@ class HypothesisEngine:
             kept = []
             for line in (lines if isinstance(lines, list) else [])[:6]:
                 line = str(line)[:300]
-                if all(verification.number_matches(t, pool)[0] for t in verification.narrative_numbers(line, self.question)):
+                if not causal_claim(line) and all(verification.number_matches(t, pool)[0]
+                                                  for t in verification.narrative_numbers(line, self.question)):
                     kept.append(line)
             return kept
 
+        opening = self._opening_notes(totals)
+        if opening:
+            text = f"{opening} {text}"
         return {"text": text[:1800], "source": "model", "rejected_reason": None,
                 "possible_explanations": grounded(raw.get("possible_explanations")),
                 "follow_ups": grounded(raw.get("follow_up_analyses"))}
@@ -867,6 +1228,11 @@ class HypothesisEngine:
         facts = base["result"]["facts"] if base else {}
         totals = {"a": facts.get("a"), "b": facts.get("b"), "change": facts.get("change"), "change_pct": facts.get("change_pct"),
                   "rows_a": base["result"]["rows_a"] if base else 0, "rows_b": base["result"]["rows_b"] if base else 0}
+        self._reconcile_verdicts()
+        if facts.get("length_adjusted"):
+            totals.update({k: facts[k] for k in ("days_a", "days_b", "length_adjusted", "length_effect", "like_for_like_change",
+                                                 "like_for_like_pct", "per_day_a", "per_day_b")})
+        self._calibrate(totals)
         determination = self._determination(totals)
         self.progress("Writing the report")
         summary = self._write_summary(totals, determination)
@@ -877,6 +1243,8 @@ class HypothesisEngine:
         if totals["a"] is not None and totals["b"] is not None:
             observed.append(f"{u['metric']['label']} was {_fmt(totals['a'])} in the earlier period and {_fmt(totals['b'])} in the later one"
                             + (f" ({totals['change_pct']:+.1f}%)." if totals.get("change_pct") is not None else "."))
+        if totals.get("length_adjusted"):
+            observed.append(self._opening_notes({**totals}))
         claimed = u.get("claimed_change_pct")
         if claimed is not None and totals.get("change_pct") is not None:
             observed.append(f"The question describes a change of about {abs(claimed):g}%; the data shows {totals['change_pct']:+.1f}%.")
@@ -929,6 +1297,13 @@ class HypothesisEngine:
                 "layout": {"title": {"text": f"Contribution to the change by {segment['params']['dimension']}"},
                            "xaxis": {"title": {"text": "Contribution"}}, "margin": {"l": 140}}}})
         counts = {s: sum(1 for h in self.hypotheses if h["status"] == s) for s in (SUPPORTED, WEAKENED, INCONCLUSIVE, NOT_TESTABLE, FAILED, PROPOSED)}
+        formula = me.parse_formula(u["metric"]["formula"])
+        metric_notes = investigator.metric_notes(self.df, self.profile, formula)
+        records = investigator.record_reconciliation(
+            self.df, formula, u["metric"]["filters"],
+            investigator._period_filters(u["time_column"], u["period_a"], last=False),
+            investigator._period_filters(u["time_column"], u["period_b"], last=True),
+            (totals.get("a"), totals.get("b"))) if totals.get("a") is not None else None
         conclusive = determination["code"] == "explanations_supported"
         return {
             "engine": "hypothesis", "engine_version": ENGINE_VERSION, "question": self.question,
@@ -936,9 +1311,11 @@ class HypothesisEngine:
             "summary": summary["text"], "executive_summary": summary, "determination": determination,
             "understanding": u,
             "metric": {"label": u["metric"]["label"], "formula": u["metric"]["formula"], "filters": u["metric"]["filters"],
-                       "source": u["metric"]["source"]},
+                       "source": u["metric"]["source"], **({"notes": metric_notes} if metric_notes else {})},
+            **({"record_reconciliation": records} if records else {}),
             "periods": {"a": u["period_a"], "b": u["period_b"], "time_column": u["time_column"], "source": u["periods_source"]},
             "totals": totals, "findings": [{"hypothesis_id": h["id"], "status": h["status"], "statement": h["statement"],
+                                            "tested_as": h.get("tested_as"), "wording_note": h.get("wording_note"),
                                             "evidence": h["reasons"][:3], "effect": h.get("effect") or {}} for h in ranked],
             "hypotheses": ranked, "rejected_hypotheses": self.rejected, "hypothesis_counts": counts,
             "analyses": self.analyses,
@@ -1013,7 +1390,8 @@ class HypothesisEngine:
         self.ctx = ops.AnalysisContext(
             formula=me.parse_formula(u["metric"]["formula"]), label=u["metric"]["label"],
             base_filters=u["metric"]["filters"], time_column=u["time_column"], period_a=u["period_a"],
-            period_b=u["period_b"], profile=self.profile, dq_messages=self.dq_messages)
+            period_b=u["period_b"], profile=self.profile, dq_messages=self.dq_messages, like_for_like=True,
+            stamp_months=period_stamp_months(self.df[u["time_column"]]))
 
     def run(self) -> dict:
         saved = self.store.load()
@@ -1035,11 +1413,16 @@ class HypothesisEngine:
         # The headline change as a series: is it larger than the metric's ordinary day-to-day variation?
         self.run_analysis({"op": "level_shift", "params": {}}, requested_by="baseline")
         if coverage["status"] == "ok" and coverage["result"]["facts"]["incomplete"]:
-            self.limitations.append("The two periods are not directly comparable: " + "; ".join(coverage["result"]["facts"]["issues"]) + ".")
+            issues = "; ".join(coverage["result"]["facts"]["issues"])
+            self.limitations.append(f"The periods differ in length ({issues}); totals are compared per day of period length."
+                                    if self._only_length(coverage["result"]["facts"]) else
+                                    f"The two periods are not directly comparable: {issues}.")
 
         facts = base["result"]["facts"] if base["status"] == "ok" else {}
-        pct = facts.get("change_pct")
-        nothing_to_explain = (base["status"] != "ok" or facts.get("a") is None or facts.get("b") is None or facts.get("change") == 0
+        adjusted = facts.get("length_adjusted")
+        pct = facts.get("like_for_like_pct" if adjusted else "change_pct")
+        change = facts.get("like_for_like_change" if adjusted else "change")
+        nothing_to_explain = (base["status"] != "ok" or facts.get("a") is None or facts.get("b") is None or change == 0
                               or (pct is not None and abs(pct) < investigator.MATERIAL_CHANGE_PCT))
         if base["status"] == "skipped_budget":
             # Nothing was measured, so nothing may be said about the metric.

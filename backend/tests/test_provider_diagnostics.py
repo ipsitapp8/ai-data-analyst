@@ -9,6 +9,7 @@ fact reached the user, and the 401 was not even classified in the log.
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 from google.genai import errors
@@ -260,7 +261,12 @@ def test_the_question_completes_through_the_sandbox_when_a_model_answers(client,
 def test_llama_defaults_point_at_groq_so_a_model_name_alone_never_selects_another_endpoint(monkeypatch):
     import importlib
 
-    for var in ("LLAMA_MODEL", "LLAMA_BASE_URL"):
+    import dotenv
+
+    # The defaults are what this test is about, so the developer's own .env must not refill what it removes: reloading
+    # config re-runs load_dotenv(.env). The provider keys go too, since a Groq key alone swaps in Groq's model.
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+    for var in ("LLAMA_MODEL", "LLAMA_BASE_URL", "LLAMA_API_KEY", "GROQ_API_KEY", "GROQ_MODEL"):
         monkeypatch.delenv(var, raising=False)
     cfg = importlib.reload(config)
     try:
@@ -292,3 +298,27 @@ def test_an_unusable_llama_reply_is_a_failure_so_the_step_moves_to_gemini(both_k
     assert llama._checked_args(raw, schema)[1] is not None
     good = '{"reasoning": "r", "formula_explanation": "f", "code": "print(1)"}'
     assert llama._checked_args(good, schema) == ({"reasoning": "r", "formula_explanation": "f", "code": "print(1)"}, None)
+
+
+
+_ENV_BEFORE = {k: os.environ.get(k) for k in ("LLAMA_MODEL", "LLAMA_BASE_URL", "LLAMA_API_KEY", "GROQ_API_KEY")}
+
+
+def test_the_llama_defaults_test_leaves_the_environment_and_config_as_it_found_them():
+    # runs after the test above (file order): its reloads with .env switched off must not leak into later tests
+    assert {k: os.environ.get(k) for k in _ENV_BEFORE} == _ENV_BEFORE
+    assert config.LLAMA_BASE_URL != "https://example.test/v1"
+
+
+def test_an_attempt_keeps_the_fallback_reserve_so_a_slow_failure_cannot_starve_the_backup():
+    # live finding: two Gemini 504s (74 s, 41 s) used the whole 120 s budget and Groq was never tried ("no_time")
+    from app import llm_gateway
+    now = [0.0]
+    d = llm_gateway.Deadline(seconds=120, clock=lambda: now[0])
+    assert d.attempt_timeout(75) == 75 and d.attempt_timeout(75, reserve=15) == 75
+    now[0] = 74.0                                              # the first attempt timed out after 74 s
+    assert d.attempt_timeout(75) == pytest.approx(46)          # without a reserve the retry may use all that is left
+    assert d.attempt_timeout(75, reserve=15) == pytest.approx(31)
+    now[0] = 105.0
+    assert d.fits(config.LLM_MIN_ATTEMPT_SECONDS) == (15 >= config.LLM_MIN_ATTEMPT_SECONDS)  # the backup still has time
+    assert d.attempt_timeout(75, reserve=15) == 1.0            # never below one second, never negative

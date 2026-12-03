@@ -32,6 +32,7 @@ os.environ["JOB_WORKERS"] = "0"
 # a model patch the call or use the scripted provider.
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["LLAMA_API_KEY"] = ""
+os.environ["GROQ_API_KEY"] = ""   # the backup provider falls back to Groq when only that key is set
 # Explicitly blank, not just "unset": dotenv doesn't override a key that's
 # already present in os.environ (even set to ""), so this is what actually
 # stops a developer's real SMTP_USER/SMTP_PASSWORD in their local .env from
@@ -70,12 +71,31 @@ def unique_email() -> str:
 
 
 @pytest.fixture(autouse=True)
+def _reset_llm_gateway():
+    """Circuit breakers are process-global: one test's simulated outage must not open a circuit for the next."""
+    from app import llm_gateway
+    llm_gateway.reset()
+    yield
+    llm_gateway.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limits():
     """The in-memory auth rate limiter is process-global; without this,
     unrelated tests would trip each other's login/signup limits."""
     from app.rate_limit import _attempts
     _attempts.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_holds():
+    """The provider circuit breaker is process-global: a test that exhausts a (fake) provider must not make the next
+    test skip it."""
+    from app.agents import breaker
+    breaker.reset()
+    yield
+    breaker.reset()   # nor leave a hold behind for tests outside this folder
 
 
 import pytest  # noqa: E402

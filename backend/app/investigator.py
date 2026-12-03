@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from app import metric_engine as me
-from app.analyst import semantics
+from app import evidence as grading, metric_engine as me, revenue
+from app.dates import period_stamp_months
 
 CAVEATS = [
     "This is a descriptive decomposition: it shows where the change is located, not what caused it.",
@@ -36,8 +36,6 @@ CAVEATS = [
 ]
 _PRICE = re.compile(r"(^|_|\b)(unit[_ ]?price|price|rate|avg[_ ]?price)(_|\b|$)", re.IGNORECASE)
 _QTY = re.compile(r"(^|_|\b)(quantity|qty|units|volume|unit[_ ]?sold|units[_ ]?sold)(_|\b|$)", re.IGNORECASE)
-_MONEY_TOTALS = {"revenue", "revenues", "sales", "sale", "turnover", "amount", "amt", "spend", "cost", "costs", "gmv",
-                 "income", "takings", "value"}
 MATERIAL_CHANGE_PCT = 1.0
 STRONG_SHARE = 0.4
 MIN_ROWS_HIGH, MIN_ROWS_MEDIUM = 30, 10
@@ -85,7 +83,8 @@ def candidate_dimensions(profile: dict, exclude: set[str]) -> list[str]:
     rows = profile.get("row_count") or 0
     out = []
     for c in profile.get("columns", []):
-        if c["name"] in exclude or c.get("kind") != "categorical":
+        coded = c.get("kind") == "numeric" and c.get("scale") == "code"      # a label written as a number sorts records too
+        if c["name"] in exclude or (c.get("kind") != "categorical" and not coded):
             continue
         unique = c.get("unique_count") or 0
         if 2 <= unique <= 50 and (rows == 0 or unique < rows * 0.5):
@@ -93,104 +92,87 @@ def candidate_dimensions(profile: dict, exclude: set[str]) -> list[str]:
     return [name for _, name in sorted(out)]
 
 
-def _words_of(text: str) -> str:
-    return re.sub(r"[_\-]+", " ", str(text).lower())
+_PRODUCT_WORDS = {"product", "item", "sku", "description"}
+ALL_SEGMENTS = 10 ** 9              # a decomposition adds up every segment, however many there are
 
 
-def _phrase(name: str) -> str:
-    """The pattern that finds a column name written as words in a question."""
-    return rf"(?<![a-z0-9]){re.escape(_words_of(name))}(?![a-z0-9])"
+def breakdown_dimensions(profile: dict, exclude: set[str], question: str = "", additive: bool = False) -> list[str]:
+    """candidate_dimensions, plus -- for a total, whose segments add up -- the columns with many values that a change
+    is still read along: the product column, and any column the question names. A column the question names comes
+    first."""
+    dims = candidate_dimensions(profile, exclude)
+    text = " " + " ".join(revenue.words(question)) + " "
+
+    def named(column: str) -> bool:
+        parts = revenue.words(column)
+        return bool(parts) and any(f" {' '.join(parts)}{plural} " in text for plural in ("", "s"))
+
+    if additive:
+        rows = profile.get("row_count") or 0
+        wide = [c["name"] for c in profile.get("columns", []) if c.get("kind") == "categorical" and c["name"] not in exclude
+                and (c.get("unique_count") or 0) > 50 and (rows == 0 or c["unique_count"] < rows * 0.5)]
+        products = [c for c in wide if set(revenue.words(c)) & _PRODUCT_WORDS or revenue.words(c) == ["stock", "code"]]
+        products.sort(key=lambda c: not set(revenue.words(c)) & {"description", "name"})     # the readable one
+        product = products[:1] if products else []
+        asked = [c for c in wide if named(c)]
+        dims = dims + [c for c in dict.fromkeys(product + asked)]
+        if product and re.search(r"\b(?:product|item|sku)s?\b", question, re.IGNORECASE):
+            dims = product + [d for d in dims if d != product[0]]
+    return sorted(dims, key=lambda d: not named(d))          # stable: otherwise the order stays as it was
 
 
-# An aggregation the question asks for, written just before the column it applies to
-# ("average selling price", "the median of the age").
-_AGGREGATION_WORDS = (("count_distinct", r"distinct|unique|number of(?: distinct| unique)?"), ("median", r"median"),
-                      ("avg", r"average|avg|mean|typical"), ("sum", r"total|sum"))
-_LABELS = {"sum": "Total", "avg": "Average", "median": "Median", "count_distinct": "Distinct"}
+# Words in a column name that mark a per-record level: adding such values up across rows gives no meaningful total.
+_LEVEL_WORDS = {"score", "mark", "grade", "rating", "price", "rate", "ratio", "percent", "percentage", "pct", "average",
+                "avg", "mean", "median", "age", "discount", "margin", "temperature", "salary", "wage", "index", "satisfaction",
+                "productivity", "rank", "level", "latitude", "longitude"}
+_EVENT_DATE_WORDS = {"order", "transaction", "sale", "sales", "invoice", "event", "activity", "date", "day", "month"}
+_RECORD_DATE_WORDS = {"birth", "created", "updated", "modified", "end", "expiry", "due", "signup"}
 
 
-def _asked_aggregation(text: str, column: str, identifier: bool) -> str | None:
-    for fn, words in _AGGREGATION_WORDS:
-        # "the number of units dropped" is about how many units, not how many different values the column takes
-        if fn == "count_distinct" and not identifier:
-            words = r"distinct|unique"
-        if re.search(rf"\b(?:{words})\s+(?:(?:of|the)\s+)*(?:[a-z0-9]+\s+)?{_phrase(column)}", text):
-            return fn
-    return "avg" if re.search(r"\bon average\b", text) else None
+def default_aggregation(column: str, question: str = "", additive: bool | None = None) -> str:
+    """"sum" for amounts and counts, "avg" for per-record levels, unless the question asks for one of them."""
+    if re.search(r"\b(?:average|mean)\b", question, re.IGNORECASE):
+        return "avg"
+    if re.search(r"\bmedian\b", question, re.IGNORECASE):
+        return "median"
+    if re.search(r"\btotal\b|\bsum of\b", question, re.IGNORECASE):
+        return "sum"
+    if additive is None:
+        additive = not set(re.split(r"[^a-z]+", column.lower())) & _LEVEL_WORDS
+    return "sum" if additive else "avg"
 
 
-def _column_metric(profile: dict, question: str) -> tuple[str | None, str | None, str | None]:
-    """(formula, label, problem) for a question that names a column. A column is
-    added up only when adding it up means something; otherwise the problem says
-    what to ask instead. All three are None when no single column is named."""
-    numeric = [c["name"] for c in profile.get("columns", []) if c.get("kind") == "numeric"]
-    text = _words_of(question)
-    hits = [n for n in numeric if re.search(_phrase(n), text)]
-    if not hits and len(numeric) == 1:
-        hits = numeric
-    if len(hits) != 1:
-        return None, None, None
-    column = hits[0]
-    identifier = semantics.name_problem(column, "avg") == "identifier"
-    asked = _asked_aggregation(text, column, identifier)
-    if asked is None:                   # a column that is itself named as an average or median is read as one
-        named_as = semantics._tokens(column)
-        asked = "median" if "median" in named_as else "avg" if named_as & {"avg", "average", "mean"} else None
-    fn = asked or "sum"
-    kind = semantics.name_problem(column, fn)
-    words = _words_of(column)
-    if kind == "identifier":
-        return None, None, (f"`{column}` identifies records or a calendar year, so its total or average is not a quantity. "
-                            f"Ask about the number of distinct {words} values instead, or name another column.")
-    if kind == "level":
-        return None, None, (f"`{column}` is a per-record level (a rate, price, score or age), so adding it up gives no "
-                            f"meaningful total. Ask about the average {words} or the median {words} instead, or define "
-                            "the metric yourself.")
-    return f'{fn}("{column}")', f"{_LABELS[fn]} {column}", None
+def metric_for(column: str, question: str = "", additive: bool | None = None) -> tuple[str, str]:
+    """(formula, label) for a numeric column."""
+    agg = default_aggregation(column, question, additive)
+    quoted = column.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{agg}("{quoted}")', f"{ {'sum': 'Total', 'avg': 'Average', 'median': 'Median'}[agg]} {column}"
 
 
-def metric_problem(profile: dict, question: str) -> str | None:
-    """Why the column a question names cannot be used as asked, or None."""
-    return _column_metric(profile, question)[2]
+def choose_time_column(columns: list[str], question: str = "") -> tuple[str, str]:
+    """(the date column to compare over, a note when there was a choice to make). A column the question names wins;
+    otherwise the one that dates the events themselves rather than the record's bookkeeping."""
+    if len(columns) == 1:
+        return columns[0], ""
+    text = re.sub(r"[_\-]+", " ", question.lower())
+    named = [c for c in columns
+             if re.search(rf"(?<![a-z0-9]){re.escape(re.sub('[_-]+', ' ', c.lower()))}(?![a-z0-9])", text)]
+    if named:
+        return named[0], ""
+
+    def words(c: str) -> set[str]:
+        return set(re.split(r"[^a-z]+", c.lower()))
+
+    chosen = sorted(columns, key=lambda c: (bool(words(c) & _RECORD_DATE_WORDS), not words(c) & _EVENT_DATE_WORDS))[0]
+    others = ", ".join(c for c in columns if c != chosen)
+    return chosen, (f"The dataset has {len(columns)} date columns; '{chosen}' is used. Name another ({others}) in the "
+                    "question to use it instead.")
 
 
-def metric_options(profile: dict, question: str) -> list[dict]:
-    """The same question asked about quantities that do exist, for a column `metric_problem` refuses."""
-    if not metric_problem(profile, question):
-        return []
-    text = _words_of(question)
-    numeric = [c["name"] for c in profile.get("columns", []) if c.get("kind") == "numeric"]
-    column = next((n for n in numeric if re.search(_phrase(n), text)), numeric[0])
-    readings = ("number of distinct",) if semantics.name_problem(column, "avg") == "identifier" else ("average", "median")
-    out = []
-    for reading in readings:
-        label = f"{reading} {_words_of(column)}"
-        asked = re.sub(_phrase(column), label, text) if re.search(_phrase(column), text) else f"why did the {label} change?"
-        out.append({"label": label, "question": asked[:1].upper() + asked[1:]})
-    return out
-
-
-def unsafe_aggregation(formula: me.Formula) -> str | None:
-    """Why a proposed formula adds up or averages something that is not a quantity, or None. A level may be summed
-    inside a division, where the ratio is an average of it."""
-    def walk(tree, divided: bool) -> str | None:
-        if tree[0] == "agg" and tree[2] is not None and tree[1] in ("sum", "avg", "mean", "median"):
-            kind = semantics.name_problem(tree[2], tree[1])
-            if kind == "identifier" or (kind == "level" and not divided):
-                return f"{tree[1]}({tree[2]}) is not a quantity: the column is {'an identifier' if kind == 'identifier' else 'a per-record level'}"
-        if tree[0] == "neg":
-            return walk(tree[1], divided)
-        if tree[0] == "bin":
-            inside = divided or tree[1] == "/"
-            return walk(tree[2], inside) or walk(tree[3], inside)
-        return None
-    return walk(formula.tree, False)
-
-
-def infer_spec(profile: dict, question: str, resolved_metrics: list[dict] | None = None) -> dict | None:
+def infer_spec(profile: dict, question: str, resolved_metrics: list[dict] | None = None,
+               df: pd.DataFrame | None = None) -> dict | None:
     """A starting spec from the question and the profile, or None when the
-    dataset has no time column or no metric that can be identified safely
-    (`metric_problem` then says why)."""
+    dataset has no time column or no identifiable metric."""
     columns = profile.get("columns", [])
     time_cols = [c["name"] for c in columns if c.get("kind") == "datetime"]
     if not time_cols:
@@ -200,22 +182,34 @@ def infer_spec(profile: dict, question: str, resolved_metrics: list[dict] | None
         m = resolved_metrics[0]
         formula, label, filters = m["formula"], m["name"], m.get("filters") or []
     else:
-        formula, label, _ = _column_metric(profile, question)
+        text = re.sub(r"[_\-]+", " ", question.lower())
+        numeric = [c["name"] for c in columns if c.get("kind") == "numeric" and c.get("scale") not in ("code", "identifier")]
+        hits = [n for n in numeric
+                if re.search(rf"(?<![a-z0-9]){re.escape(re.sub('[_-]+', ' ', n.lower()))}(?![a-z0-9])", text)]
+        money = None
+        if df is not None and not any(revenue.is_amount_column(n) for n in hits):
+            money = revenue.for_question(df, profile, question)
+        if money is not None:
+            if not money.ok:
+                return None
+            formula, label = money.formula, money.label
+        elif len(hits) == 1:
+            formula, label = metric_for(hits[0], question)
+        elif not hits and len(numeric) == 1:
+            formula, label = metric_for(numeric[0], question)
     if formula is None:
         return None
-    named = [t for t in time_cols if re.search(_phrase(t), _words_of(question))]
-    time_column = named[0] if len(named) == 1 else time_cols[0]
+    time_column, note = choose_time_column(time_cols, question)
     notes: list[str] = []
     if not filters:
         from app import root_cause as rc
         used = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", formula))
         filters, notes = rc.infer_scope(profile, question, {time_column, *used})
-    if len(time_cols) > 1 and len(named) != 1:
-        others = ", ".join(t for t in time_cols if t != time_column)
-        notes.append(f"The dataset has {len(time_cols)} date columns; '{time_column}' was used. Name another in the "
-                     f"question to use it: {others}.")
-    return {"formula": formula, "label": label, "filters": filters, "time_column": time_column, "question": question,
+    spec = {"formula": formula, "label": label, "filters": filters, "time_column": time_column, "question": question,
             "scope_notes": notes}
+    if note:
+        spec["time_note"] = note
+    return spec
 
 
 _MONTHS = {m: i + 1 for i, m in enumerate(
@@ -228,95 +222,16 @@ _RELATIVE = re.compile(r"\b(last|past|previous|prior|this|current)\s+(?:(\d{1,3}
 _NAMED_MONTH = re.compile(r"\b(?:in|during|for)\s+(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b\.?(?:\s+(\d{4}))?",
                           re.IGNORECASE)
 _UNIT_MONTHS = {"month": 1, "quarter": 3, "year": 12}
-
-
-_OVER_UNIT = tuple((re.compile(rf"\b{u}[\s-]+(?:over|on)[\s-]+{u}\b", re.IGNORECASE), f"last {u}")
-                   for u in ("week", "month", "quarter"))
-_YEAR_ON_YEAR = re.compile(
-    r"\b(?:year[\s-]+(?:over|on)[\s-]+year|yoy)\b|(?:\b(?:compared\s+(?:to|with)|versus|vs\.?|than|against)\s+(?:the\s+)?"
-    r"(?:same\s+(?:period|month|quarter|week|time)\s+)?(?:last|previous|prior)\s+year\b)|"
-    r"\bsame\s+(?:period|month|quarter|week|time)\s+(?:last|a)\s+year(?:\s+ago)?\b", re.IGNORECASE)
-_PREVIOUS_UNIT = re.compile(r"\b(?:compared\s+(?:to|with)|versus|vs\.?|than|against)\s+(?:the\s+)?(?:previous|prior|last)\s+"
-                            r"(?:month|quarter)\b", re.IGNORECASE)
-_MENTION = re.compile(r"\b(?:q([1-4])|(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r"))\b\.?(?:\s+((?:19|20)\d{2}))?",
-                      re.IGNORECASE)
-_BEFORE_MENTION = re.compile(r"(?:\b(?:in|during|for|between|and|than|with|vs\.?|versus|against|to|from|compare|comparing)|,)\s*$",
-                             re.IGNORECASE)
-_BEFORE_MAY = re.compile(r"\b(?:in|during|for|between|than|vs\.?|versus)\s*$", re.IGNORECASE)
-_AFTER_MENTION = re.compile(r"^\s*(?:,|and\b|vs\.?\b|versus\b|to\b|with\b|compared\b)", re.IGNORECASE)
-_YEAR_MENTION = re.compile(r"\b(?:in|between|and|vs\.?|versus|with|than|to|from|compare|comparing)\s+((?:19|20)\d{2})\b",
-                           re.IGNORECASE)
-_LEADING_YEAR = re.compile(r"\b((?:19|20)\d{2})\s+(?:vs\.?|versus|and|to|against|compared)\b", re.IGNORECASE)
-
-
-def _period_mentions(question: str) -> list[dict]:
-    """The distinct calendar periods a question names: months and quarters, or, when there are none, years."""
-    found: dict[tuple, dict] = {}
-    for m in _MENTION.finditer(question):
-        quarter, month, year = m.group(1), (m.group(2) or "").lower(), m.group(3)
-        before, after = question[:m.start()], question[m.end():]
-        if not quarter and not year:
-            # a month name with no year counts only where it reads as a period ("may" and "march" are also verbs)
-            reads = _BEFORE_MAY.search(before) if month == "may" else \
-                _BEFORE_MENTION.search(before) or _AFTER_MENTION.search(after)
-            if not reads:
-                continue
-        kind, first = ("quarter", 3 * (int(quarter) - 1) + 1) if quarter else ("month", _MONTHS[month])
-        found.setdefault((kind, first, year), {"kind": kind, "month": first, "year": int(year) if year else None,
-                                               "phrase": m.group(0).strip(" .")})
-    if found:
-        return list(found.values())
-    years = {int(m.group(1)) for pattern in (_YEAR_MENTION, _LEADING_YEAR) for m in pattern.finditer(question)}
-    return [{"kind": "year", "month": 1, "year": y, "phrase": str(y)} for y in sorted(years)] if len(years) > 1 else []
-
-
-_SPAN_MONTHS = {"month": 1, "quarter": 3, "year": 12}
-
-
-def _between(mentions: list[dict], lo, hi) -> dict | None:
-    """Two named periods, the earlier one as the baseline. A period without a year takes the other's year (the year
-    before it, for "December and January 2025"), or else its most recent occurrence in the data."""
-    first, second = mentions
-    if first["kind"] != second["kind"]:
-        return None
-    starts = []
-    for m, other in ((first, second), (second, first)):
-        year = m["year"]
-        if year is None and other["year"] is not None:
-            year = other["year"] - 1 if m["month"] - other["month"] >= 6 else other["year"]
-        if year is None:
-            year = hi.year if m["month"] <= hi.month else hi.year - 1
-        starts.append(pd.Timestamp(year=year, month=m["month"], day=1, tz=hi.tz))
-    if starts[0] == starts[1]:
-        return None
-    span = pd.DateOffset(months=_SPAN_MONTHS[first["kind"]])
-    start_a, start_b = sorted(starts)
-    phrase = f"{first['phrase']} and {second['phrase']}"
-    return _checked_periods(phrase, f"those two {first['kind']}s, the earlier one as the baseline",
-                            start_a, start_a + span, start_b, start_b + span, lo, hi)
-
-
-def _year_on_year(question: str, df: pd.DataFrame, time_column: str, lo, hi) -> dict | None:
-    """The period the rest of the question names, against the same period one year earlier."""
-    mentions = [m for m in _period_mentions(question) if m["kind"] != "year"]
-    single = _NAMED_MONTH.search(question) or _QUARTER.search(question)
-    if not mentions and not single and not _RELATIVE.search(question):
-        return question_periods("last year", df, time_column)     # nothing narrower named: whole years
-    if len(mentions) == 1:
-        m = mentions[0]
-        year = m["year"] if m["year"] is not None else hi.year if m["month"] <= hi.month else hi.year - 1
-        start_b = pd.Timestamp(year=year, month=m["month"], day=1, tz=hi.tz)
-        end_b = start_b + pd.DateOffset(months=_SPAN_MONTHS[m["kind"]])
-        phrase = m["phrase"]
-    else:
-        read = question_periods(question, df, time_column)
-        if read is None or "error" in read:
-            return read
-        start_b, end_b = pd.Timestamp(read["period_b"][0]), pd.Timestamp(read["period_b"][1]) + pd.Timedelta(microseconds=1)
-        phrase = "the period named"
-    year = pd.DateOffset(years=1)
-    return _checked_periods(f"{phrase}, year on year", "that period against the same one a year earlier",
-                            start_b - year, end_b - year, start_b, end_b, lo, hi)
+_MONTH_WORD = "(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b\.?"
+_JOIN = r"\s*(?:and|to|vs\.?|versus|with|against)\s+"
+_MONTH_PAIR = re.compile(r"\b" + _MONTH_WORD + r"(?:\s+(\d{4}))?" + _JOIN + _MONTH_WORD + r"(?:\s+(\d{4}))?", re.IGNORECASE)
+_QUARTER_PAIR = re.compile(r"\bq([1-4])\b(?:\s+(\d{4}))?" + _JOIN + r"q([1-4])\b(?:\s+(\d{4}))?", re.IGNORECASE)
+_YEAR_PAIR = re.compile(r"\b(?:between|from|compare|comparing|in)\s+((?:19|20)\d\d)" + _JOIN + r"((?:19|20)\d\d)\b"
+                        r"|\b((?:19|20)\d\d)\s+(?:vs\.?|versus)\s+((?:19|20)\d\d)\b", re.IGNORECASE)
+_OVER = re.compile(r"\b(day|week|month|quarter|year)[\s-]*(?:over|on)[\s-]*\1\b|\b(dod|wow|mom|qoq|yoy)\b", re.IGNORECASE)
+_SINCE = re.compile(r"\b(since|after|from|before and after)\s+(?:(\d{4}-\d{2}-\d{2})|" + _MONTH_WORD
+                    + r"(?:\s+(\d{1,2})(?:st|nd|rd|th)?\b)?(?:,?\s+(\d{4}))?)", re.IGNORECASE)
+_SHORT_UNIT = {"dod": "day", "wow": "week", "mom": "month", "qoq": "quarter", "yoy": "year"}
 
 
 def _unit_start(ts: pd.Timestamp, unit: str) -> pd.Timestamp:
@@ -341,19 +256,13 @@ def question_periods(question: str, df: pd.DataFrame, time_column: str) -> dict 
     if ts.empty or not question:
         return None
     lo, hi = ts.min(), ts.max()
+    months = period_stamp_months(ts)
+    if months:                                  # the last record covers its whole month (or quarter, or year)
+        hi = hi.normalize() + pd.DateOffset(months=months) - pd.Timedelta(days=1)
     data_end = hi.normalize() + pd.Timedelta(days=1)          # exclusive
-    for pattern, phrase in _OVER_UNIT:                        # "week over week" is the last week against the one before
-        question = pattern.sub(phrase, question)
-    if _YEAR_ON_YEAR.search(question):
-        return _year_on_year(_YEAR_ON_YEAR.sub(" ", question), df, time_column, lo, hi)
-    mentions = _period_mentions(question)
-    if len(mentions) > 2:
-        return {"error": "The question names more than two periods (" + ", ".join(m["phrase"] for m in mentions)
-                         + "). A change is measured between two periods: ask about two of them."}
-    if len(mentions) == 2:
-        return _between(mentions, lo, hi)
-    if mentions:                                              # "March compared to the previous month" is about March
-        question = _PREVIOUS_UNIT.sub(" ", question)
+    explicit = _explicit_periods(question, lo, hi, data_end)
+    if explicit is not None:
+        return explicit
     relative, named = _RELATIVE.search(question), _NAMED_MONTH.search(question)
     quarter = _QUARTER.search(question)
     if not relative and _YESTERDAY.search(question):
@@ -405,6 +314,97 @@ def question_periods(question: str, df: pd.DataFrame, time_column: str) -> dict 
     return None
 
 
+def names_periods(question: str) -> bool:
+    """Whether the question names periods to compare in one of the explicit forms read below."""
+    return any(rx.search(question or "") for rx in (_MONTH_PAIR, _QUARTER_PAIR, _YEAR_PAIR, _OVER, _SINCE))
+
+
+def _explicit_periods(question: str, lo, hi, data_end) -> dict | None:
+    """Two named periods ("between January and February", "Q1 vs Q2", "2024 vs 2025"), a period-over-period
+    phrase ("month over month", "YoY"), or everything since a date against the stretch before it."""
+    def stamp(year: int, month: int, day: int = 1):
+        return pd.Timestamp(year=year, month=month, day=day, tz=hi.tz)
+
+    def latest(month: int) -> int:          # the most recent year in which the data has reached this month
+        return hi.year if month <= hi.month else hi.year - 1
+
+    def years(one: int, two: int, given_one: str | None, given_two: str | None) -> tuple[int, int]:
+        """A year written for one side applies to both; "December to January 2025" starts the year before."""
+        first = int(given_one or given_two) if (given_one or given_two) else latest(one)
+        second = int(given_two or given_one) if (given_one or given_two) else latest(two)
+        if given_two and not given_one and one - two >= 6:
+            first -= 1
+        return first, second
+
+    def pair(phrase: str, first, second, months: int) -> dict:
+        start_a, start_b = sorted((first, second))
+        if start_a == start_b:
+            return {"error": f"\"{phrase}\" names the same period twice."}
+        step = pd.DateOffset(months=months)
+        return _checked_periods(phrase, "the two named calendar periods, the earlier as the baseline",
+                                start_a, start_a + step, start_b, start_b + step, lo, hi)
+
+    m = _MONTH_PAIR.search(question)
+    if m:
+        one, two = _MONTHS[m.group(1).lower()], _MONTHS[m.group(3).lower()]
+        year_one, year_two = years(one, two, m.group(2), m.group(4))
+        return pair(m.group(0), stamp(year_one, one), stamp(year_two, two), 1)
+    m = _QUARTER_PAIR.search(question)
+    if m:
+        one, two = 3 * (int(m.group(1)) - 1) + 1, 3 * (int(m.group(3)) - 1) + 1
+        year_one, year_two = years(one, two, m.group(2), m.group(4))
+        return pair(m.group(0), stamp(year_one, one), stamp(year_two, two), 3)
+    m = _YEAR_PAIR.search(question)
+    if m:
+        named_years = [int(g) for g in m.groups() if g]
+        return pair(m.group(0), stamp(named_years[0], 1), stamp(named_years[1], 1), 12)
+    m = _OVER.search(question)
+    if m:
+        unit = (m.group(1) or _SHORT_UNIT[m.group(2).lower()]).lower()
+        phrase = m.group(0)
+        if unit in ("day", "week"):
+            span = pd.Timedelta(days=7 if unit == "week" else 1)
+            return _checked_periods(phrase, f"the final {span.days} day(s) of data against the {span.days} before",
+                                    data_end - 2 * span, data_end - span, data_end - span, data_end, lo, hi)
+        current = _unit_start(hi, unit)
+        step = pd.DateOffset(months=_UNIT_MONTHS[unit])
+        complete = current + step == data_end
+        if unit != "year":
+            end_b = data_end if complete else current
+            return _checked_periods(phrase, f"the most recent complete calendar {unit} against the one before",
+                                    end_b - 2 * step, end_b - step, end_b - step, end_b, lo, hi)
+        if complete:
+            return _checked_periods(phrase, "the most recent complete calendar year against the one before",
+                                    current - step, current, current, data_end, lo, hi)
+        start_b = max(current, lo.normalize() + step)       # only days that both years cover
+        if start_b >= data_end:
+            return {"error": f"\"{phrase}\" needs the same dates a year apart, but the dataset only covers "
+                             f"{lo.date()} to {hi.date()}."}
+        return _checked_periods(phrase, "the year to date against the same dates a year earlier",
+                                start_b - step, data_end - step, start_b, data_end, lo, hi)
+    m = _SINCE.search(question)
+    if m:
+        word, iso, month_word, day, year = m.groups()
+        try:
+            if iso:
+                start_b = pd.Timestamp(iso, tz=hi.tz)
+            else:
+                month = _MONTHS[month_word.lower()]
+                start_b = stamp(int(year) if year else latest(month), month, int(day) if day else 1)
+                if word.lower() == "after" and not day:
+                    start_b += pd.DateOffset(months=1)
+        except ValueError:
+            return None
+        phrase = m.group(0)
+        if start_b > hi or start_b <= lo:
+            return {"error": f"The question splits the data at {start_b.date()} (\"{phrase}\"), but the dataset covers "
+                             f"{lo.date()} to {hi.date()}, so there are not records on both sides."}
+        start_a = max(start_b - (data_end - start_b), lo.normalize())
+        return _checked_periods(phrase, f"everything from {start_b.date()} against the stretch of up to the same length "
+                                        "before it", start_a, start_b, start_b, data_end, lo, hi)
+    return None
+
+
 def _checked_periods(phrase: str, reading: str, start_a, end_a, start_b, end_b, lo, hi) -> dict:
     last_day = str(hi.date())
     if start_b > hi or end_b <= lo:
@@ -441,11 +441,50 @@ def _auto_periods(df: pd.DataFrame, time_column: str) -> tuple[list[str], list[s
 
 def _period_days(period: list[str], last: bool) -> float:
     """Length of a period in days. The later period includes its end: an end
-    at midnight (a date) or at the last instant of a day counts that whole day."""
+    at midnight (a date) or in the last second of a day counts that whole day,
+    and so does an earlier period written as ending in the last second of one."""
     start, end = pd.Timestamp(period[0]), pd.Timestamp(period[1])
-    if last and (end == end.normalize() or end + pd.Timedelta(microseconds=1) == (end + pd.Timedelta(microseconds=1)).normalize()):
-        end = end.normalize() + pd.Timedelta(days=1) if end == end.normalize() else end + pd.Timedelta(microseconds=1)
+    next_midnight = end.normalize() + pd.Timedelta(days=1)
+    if (last and end == end.normalize()) or next_midnight - end <= pd.Timedelta(seconds=1):
+        end = next_midnight
     return (end - start).total_seconds() / 86400
+
+
+_FALL = re.compile(r"\b(?:decreas\w*|drop(?:s|ped|ping)?|fell|fall(?:s|en|ing)?|declin\w*|shr[au]nk\w*|shrink\w*|"
+                   r"(?:go|goes|going|went|gone) down)\b", re.IGNORECASE)
+_ASIDE = re.compile(r"\b(?:after|before|since|despite|following|because|due to|when|with|given)\b", re.IGNORECASE)
+_RISE = re.compile(r"\b(?:increas\w*|rises?|risen|rising|rose|grow(?:s|n|ing)?|grew|surg\w*|jump(?:s|ed|ing)?|"
+                   r"(?:go|goes|going|went|gone) up)\b", re.IGNORECASE)
+
+
+def _asked_the_other_way(question: str, delta: float) -> str | None:
+    """"a fall" or "a rise" when the question clearly speaks of one and the figure moved the other way. Only the main
+    clause counts ("why did sales change after the price increase?" says nothing about sales), and a question that
+    speaks of both directions is left alone."""
+    main = _ASIDE.split(question, maxsplit=1)[0]
+    fall, rise = bool(_FALL.search(main)), bool(_RISE.search(main))
+    if fall and not rise and delta > 0:
+        return "a fall"
+    if rise and not fall and delta < 0:
+        return "a rise"
+    return None
+
+
+def length_scale(period_a: list[str], period_b: list[str], stamp_months: int | None = None) -> float:
+    """What an earlier-period total is multiplied by to stand for the later period's length; 1 when they match. Data
+    with one record per calendar period is matched by how many months each side holds, other data by days."""
+    if stamp_months:
+        def months(period: list[str], last: bool) -> int:
+            start, end = pd.Timestamp(period[0]), pd.Timestamp(period[1])
+            if not last:
+                end -= pd.Timedelta(microseconds=1)
+            return (end.year - start.year) * 12 + end.month - start.month + 1
+        a, b = months(period_a, last=False), months(period_b, last=True)
+        return 1.0 if a == b or a <= 0 or b <= 0 else b / a
+    days_a, days_b = _period_days(period_a, last=False), _period_days(period_b, last=True)
+    if days_a <= 0 or days_b <= 0 or abs(days_b / days_a - 1) <= LENGTH_TOLERANCE:
+        return 1.0
+    return days_b / days_a
 
 
 def _period_filters(time_column: str, period: list[str], last: bool) -> list[dict]:
@@ -454,52 +493,19 @@ def _period_filters(time_column: str, period: list[str], last: bool) -> list[dic
             {"column": time_column, "op": "<=" if last else "<", "value": period[1]}]
 
 
-def _linear(tree) -> bool:
-    """A sum or count, or sums and counts added and subtracted: segment values add up to the whole."""
-    if tree[0] == "agg":
-        return tree[1] in ("sum", "count")
-    if tree[0] != "bin":
-        return False
-    if tree[1] == "*":                                      # "100 * sum(a)" parses with the constant inside
-        return any(c[0] == "num" and _linear(o) for c, o in ((tree[2], tree[3]), (tree[3], tree[2])))
-    return tree[1] in "+-" and _linear(tree[2]) and _linear(tree[3])
-
-
-def _formula_of(tree) -> me.Formula:
-    def aggregations(t) -> list:
-        if t[0] == "agg":
-            return [(t[1], t[2])]
-        return [a for child in t[1:] if isinstance(child, tuple) for a in aggregations(child)]
-
-    def text(t) -> str:
-        if t[0] == "agg":
-            return f"{t[1]}()" if t[2] is None else f'{t[1]}("{t[2]}")'
-        return f"{t[1]:g}" if t[0] == "num" else f"({text(t[2])} {t[1]} {text(t[3])})"
-    return me.Formula(text(tree), tree, tuple(aggregations(tree)))
-
-
 def _ratio_parts(formula: me.Formula) -> tuple[me.Formula, me.Formula] | None:
-    """(numerator, denominator) when the formula is a ratio of additive parts: an average, a ratio of sums or counts,
-    a margin such as (sum(a) - sum(b)) / sum(a), and any of these multiplied or divided by a constant (a percentage).
-    The constant is carried in the numerator, so numerator / denominator is the metric itself."""
-    tree, factor = formula.tree, 1.0
-    while tree[0] == "bin" and tree[1] in "*/":
-        left, right = tree[2], tree[3]
-        if right[0] == "num" and right[1]:
-            factor, tree = (factor * right[1] if tree[1] == "*" else factor / right[1]), left
-        elif tree[1] == "*" and left[0] == "num":
-            factor, tree = factor * left[1], right
-        else:
-            break
+    """(numerator, denominator) when the formula is a ratio of additive parts."""
+    tree = formula.tree
     if tree[0] == "agg" and tree[1] == "avg" and tree[2] is not None:
-        num, den = ("agg", "sum", tree[2]), ("agg", "count", tree[2])
-    elif tree[0] == "bin" and tree[1] == "/" and _linear(tree[2]) and tree[3][0] == "agg" and _linear(tree[3]):
+        operand = me.operand_text(tree[2])
+        return me.parse_formula(f"sum({operand})"), me.parse_formula(f"count({operand})")
+    if tree[0] == "bin" and tree[1] == "/" and tree[2][0] == "agg" and tree[3][0] == "agg":
         num, den = tree[2], tree[3]
-    else:
-        return None
-    if factor != 1.0:
-        num = ("bin", "*", ("num", factor), num)
-    return _formula_of(num), _formula_of(den)
+        if num[1] in ("sum", "count") and den[1] in ("sum", "count"):
+            def text(t):
+                return f"{t[1]}()" if t[2] is None else f"{t[1]}({me.operand_text(t[2])})"
+            return me.parse_formula(text(num)), me.parse_formula(text(den))
+    return None
 
 
 def _by_segment(result: dict, dimension: str) -> dict[str, dict]:
@@ -524,8 +530,8 @@ def _decompose_additive(df, formula, base_filters, fa, fb, dimension, delta, bud
     and the contributions sum to `delta`, the like-for-like change."""
     if not (budget.spend() and budget.spend()):
         return None
-    a = _by_segment(me.evaluate(df, formula, base_filters + fa, [dimension]), dimension)
-    b = _by_segment(me.evaluate(df, formula, base_filters + fb, [dimension]), dimension)
+    a = _by_segment(me.evaluate(df, formula, base_filters + fa, [dimension], max_groups=ALL_SEGMENTS), dimension)
+    b = _by_segment(me.evaluate(df, formula, base_filters + fb, [dimension], max_groups=ALL_SEGMENTS), dimension)
     segments = []
     for key in sorted(set(a) | set(b)):
         va, vb = (a.get(key) or {}).get("value") or 0.0, (b.get(key) or {}).get("value") or 0.0
@@ -543,10 +549,8 @@ def _decompose_ratio(df, parts, base_filters, fa, fb, dimension, total_a, delta,
     num, den = parts
     if not all(budget.spend() for _ in range(4)):
         return None
-    na = _by_segment(me.evaluate(df, num, base_filters + fa, [dimension]), dimension)
-    da = _by_segment(me.evaluate(df, den, base_filters + fa, [dimension]), dimension)
-    nb = _by_segment(me.evaluate(df, num, base_filters + fb, [dimension]), dimension)
-    db_ = _by_segment(me.evaluate(df, den, base_filters + fb, [dimension]), dimension)
+    na, da, nb, db_ = (_by_segment(me.evaluate(df, part, base_filters + period, [dimension], max_groups=ALL_SEGMENTS), dimension)
+                       for part, period in ((num, fa), (den, fa), (num, fb), (den, fb)))
     den_a = sum((g.get("value") or 0.0) for g in da.values())
     den_b = sum((g.get("value") or 0.0) for g in db_.values())
     if not den_a or not den_b:
@@ -564,7 +568,6 @@ def _decompose_ratio(df, parts, base_filters, fa, fb, dimension, total_a, delta,
         segments.append({
             "segment": key, "a": n_a / d_a if d_a else None, "b": n_b / d_b if d_b else None,
             "contribution": contribution, "rate_effect": rate_effect, "mix_effect": mix_effect,
-            "weight_a": w_a, "weight_b": w_b,
             "share_of_change": contribution / delta if delta else None,
             "rows_a": (da.get(key) or {}).get("rows", 0), "rows_b": (db_.get(key) or {}).get("rows", 0),
             "presence": "new" if not d_a else "lost" if not d_b else "both",
@@ -573,39 +576,6 @@ def _decompose_ratio(df, parts, base_filters, fa, fb, dimension, total_a, delta,
     out["rate_effect_total"] = sum(s["rate_effect"] for s in segments)
     out["mix_effect_total"] = sum(s["mix_effect"] for s in segments)
     return out
-
-
-def _composition(dimensions: list[dict], delta: float) -> list[dict]:
-    """Dimensions along which a rate moved mainly because the mix of segments changed. `paradox` marks the case where
-    every segment moved against the overall change (Simpson's paradox). Needs every segment of the dimension, so it
-    runs before the segment lists are shortened."""
-    out = []
-    for d in dimensions:
-        if d["method"] != "rate_and_mix":
-            continue
-        mix, rate = d["mix_effect_total"], d["rate_effect_total"]
-        if mix * delta <= 0 or abs(mix) < 0.5 * abs(delta) or abs(mix) <= abs(rate):
-            continue
-        segments = d["segments"]
-        both = [s for s in segments if s["presence"] == "both" and min(s["rows_a"], s["rows_b"]) >= MIN_ROWS_MEDIUM]
-        paradox = len(both) >= 2 and len(both) == len(segments) and all((s["b"] - s["a"]) * delta < 0 for s in both)
-        moved = max(segments, key=lambda s: abs(s["weight_b"] - s["weight_a"]))
-        out.append({"dimension": d["dimension"], "mix_effect": mix, "rate_effect": rate, "paradox": paradox,
-                    "largest_shift": {"segment": moved["segment"], "weight_a": moved["weight_a"],
-                                      "weight_b": moved["weight_b"]}})
-    return sorted(out, key=lambda c: (not c["paradox"], -abs(c["mix_effect"])))
-
-
-def _composition_text(c: dict, label: str, delta: float) -> str:
-    shift = c["largest_shift"]
-    moved = (f"the share of {c['dimension']} = {shift['segment']} went from {shift['weight_a'] * 100:.0f}% to "
-             f"{shift['weight_b'] * 100:.0f}%")
-    if c["paradox"]:
-        return (f"Every {c['dimension']} moved the other way: {label} {'rose' if delta < 0 else 'fell'} in each one, yet "
-                f"{'fell' if delta < 0 else 'rose'} overall. The change comes from a shift in the mix of {c['dimension']} "
-                f"({moved}), a pattern known as Simpson's paradox.")
-    return (f"The change is mainly a shift in the mix of {c['dimension']} ({moved}): the mix effect is "
-            f"{c['mix_effect']:.4g} and the effect of changes inside segments is {c['rate_effect']:.4g}.")
 
 
 def _finish_dimension(dimension: str, method: str, segments: list[dict], delta: float) -> dict:
@@ -657,26 +627,24 @@ def _price_volume(df: pd.DataFrame, formula: me.Formula, profile: dict, base_fil
     if not (formula.tree[0] == "agg" and formula.tree[1] == "sum"):
         return None
     amount = formula.tree[2]
-    money = bool(semantics._tokens(amount) & _MONEY_TOTALS)
+    computed = isinstance(amount, me.RowExpr)       # the amount is worked out record by record from other columns
     names = [c["name"] for c in profile.get("columns", []) if c.get("kind") == "numeric" and c["name"] != amount]
-    qty_cols = [n for n in names if _QTY.search(n)]
+    qty_cols = [n for n in names if _QTY.search(n) and (not computed or n in amount.columns)]
     if not qty_cols:
         return None
     qty = qty_cols[0]
     price_cols = [n for n in names if _PRICE.search(n) and n != qty]
     basis = "average price = amount / quantity"
-    confirmed = False
-    if price_cols:
+    if computed:
+        basis = f"{amount} computed record by record; average price = that amount / {qty}"
+    elif price_cols:
         sample = df[[amount, qty, price_cols[0]]].apply(pd.to_numeric, errors="coerce").dropna().head(5000)
         if len(sample) and (sample[amount].abs() > 0).any():
             err = ((sample[price_cols[0]] * sample[qty] - sample[amount]).abs() / sample[amount].abs().clip(lower=1e-9)).median()
             if err < 0.01:
                 basis = f"{amount} = {price_cols[0]} x {qty} (confirmed on a sample of {len(sample)} rows)"
-                confirmed = True
-    if not money and not confirmed:
-        return None          # a "price" only exists for an amount of money, or where the data shows amount = price x quantity
-    group =[dimension] if dimension else None
-    q_formula = me.parse_formula(f'sum("{qty}")')
+    group = [dimension] if dimension else None
+    q_formula = me.parse_formula(f"sum({me.quote_column(qty)})")
     if not all(budget.spend() for _ in range(4)):
         return None
     ra, rb = me.evaluate(df, formula, base_filters + fa, group), me.evaluate(df, formula, base_filters + fb, group)
@@ -703,15 +671,56 @@ def _price_volume(df: pd.DataFrame, formula: me.Formula, profile: dict, base_fil
             entry_exit += r1 - r0
             rows.append({"segment": key, "entry_or_exit": r1 - r0, "quantity_a": q0, "quantity_b": q1})
     total = price_effect + volume_effect + entry_exit
+    matched = [r for r in rows if "volume_effect" in r]
+    q_before, q_after = sum(r["quantity_a"] for r in matched), sum(r["quantity_b"] for r in matched)
+    mix_effect = None
+    if dimension and len(matched) >= 2 and q_before > 0:
+        # volume at the overall earlier average price is what a change in total quantity alone would do; what is left of the
+        # per-segment volume effects comes from selling more of the dearer or the cheaper segments
+        overall_price = sum(r["avg_price_a"] * r["quantity_a"] for r in matched) / q_before
+        mix_effect = volume_effect - (q_after - q_before) * overall_price
     return {
-        "amount_column": amount, "quantity_column": qty, "basis": basis, "by": dimension,
+        "amount_column": str(amount), "quantity_column": qty, "basis": basis, "by": dimension,
         "price_effect": price_effect, "volume_effect": volume_effect, "entry_exit_effect": entry_exit,
+        "mix_effect": mix_effect,
         "reconciles": math.isclose(total, delta, rel_tol=1e-6, abs_tol=1e-6 * max(1.0, abs(delta))),
         "segments": sorted(rows, key=lambda r: -abs(r.get("price_effect", 0) + r.get("volume_effect", 0) + r.get("entry_or_exit", 0)))[:20],
         "note": "Volume effect = change in quantity at the earlier average price. Price effect = change in "
                 "average price at the later quantity. 'Average price' moves when the product mix moves, so a "
                 "price effect is not necessarily a list-price change.",
     }
+
+
+# ------------------------------------------------------------ records ----------
+
+def metric_notes(df: pd.DataFrame, profile: dict, formula: me.Formula) -> list[str]:
+    """How a calculated revenue figure was put together and what it leaves out; [] for any other metric."""
+    if not formula.row_expressions:
+        return []
+    money = revenue.derive(df, [c["name"] for c in profile.get("columns", []) if c.get("kind") == "numeric"])
+    if money is None or not money.ok or formula.text.partition("(")[2] != money.formula.partition("(")[2]:
+        return []
+    return money.notes
+
+
+def record_reconciliation(df: pd.DataFrame, formula: me.Formula, base_filters, fa, fb,
+                          totals: tuple[float, float]) -> dict | None:
+    """For a sum computed record by record: each period's total added up again one record at a time, outside the engine's
+    vectorised arithmetic, and how many records had no value. None for any other metric."""
+    if not (formula.tree[0] == "agg" and formula.tree[1] == "sum" and isinstance(formula.tree[2], me.RowExpr)):
+        return None
+    expression = formula.tree[2]
+    periods = {}
+    for key, period, total in (("a", fa, totals[0]), ("b", fb, totals[1])):
+        rows = me.apply_filters(df, base_filters + period)
+        columns = [rows[c].tolist() for c in expression.columns]
+        values = [me._ref_row(expression.tree, {c: "" if pd.isna(v) else repr(float(v)) if isinstance(v, (int, float)) else str(v)
+                                                for c, v in zip(expression.columns, record)}) for record in zip(*columns)]
+        again = math.fsum(v for v in values if v is not None)
+        periods[key] = {"total": total, "added_record_by_record": again, "rows": len(values),
+                        "rows_without_a_value": sum(v is None for v in values),
+                        "agrees": total is not None and math.isclose(again, total, rel_tol=1e-9, abs_tol=1e-6)}
+    return {"expression": str(expression), "periods": periods, "agrees": all(p["agrees"] for p in periods.values())}
 
 
 # ------------------------------------------------------------------ report --
@@ -795,14 +804,18 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
     delta = total_b - total_a
     pct = delta / abs(total_a) * 100 if total_a else None
     base["totals"].update({"change": delta, "change_pct": pct})
+    notes = metric_notes(df, profile, formula)
+    if notes:
+        base["metric"]["notes"] = notes
+    records = record_reconciliation(df, formula, base_filters, fa, fb, (total_a, total_b))
+    if records:
+        base["record_reconciliation"] = records
 
     # A total over a longer period is larger with nothing having changed. For a
     # sum or a count, the earlier value is scaled to the later period's length
     # and only the remainder (the like-for-like change) is explained.
     days_a, days_b = _period_days(period_a, last=False), _period_days(period_b, last=True)
-    scale = 1.0
-    if formula.is_additive and days_a > 0 and days_b > 0 and abs(days_b / days_a - 1) > LENGTH_TOLERANCE:
-        scale = days_b / days_a
+    scale = length_scale(period_a, period_b, period_stamp_months(df[time_column])) if formula.is_additive else 1.0
     length_effect = total_a * (scale - 1)
     explain = delta - length_effect
     explain_pct = explain / abs(total_a * scale) * 100 if total_a else None
@@ -822,17 +835,18 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
             "the totals is the difference in length, and there is no material change to explain."), **base}
 
     requested = spec.get("dimensions")
-    exclude = {time_column, *formula.columns, *(f["column"] for f in base_filters if f["op"] in ("==", "in"))}
+    # a column filtered to one value cannot divide the change: that one value would "account for" all of it
+    held = {f["column"] for f in base_filters if f["op"] in ("==", "in")}
+    exclude = {time_column, *formula.columns, *held}
     dims = [d for d in requested if d in df.columns and d not in exclude] if requested \
-        else candidate_dimensions(profile, exclude)
+        else breakdown_dimensions(profile, exclude, spec.get("question") or "", formula.is_additive)
     skipped = dims[budget.max_dimensions:]
     dims = dims[:budget.max_dimensions]
     parts = None if formula.is_additive else _ratio_parts(formula)
     unresolved: list[str] = []
     if not formula.is_additive and parts is None:
         unresolved.append("This metric is neither a sum nor a ratio of sums, so segment contributions cannot be "
-                          "computed and the change is not located in any segment. Ask about the total or the average "
-                          "to locate it.")
+                          "computed exactly; only segment-level values are compared.")
 
     dimensions = []
     for d in dims:
@@ -850,12 +864,11 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
                 skipped = [d, *[x for x in dims[dims.index(d) + 1:]], *skipped]
                 break
             continue
+        shown, rest = out["segments"][:budget.max_segments], out["segments"][budget.max_segments:]
+        if rest:          # what is not listed still counts: the listed rows and this one add up to the change
+            out["other_segments"] = {"count": len(rest), "contribution": math.fsum(s["contribution"] for s in rest)}
+        out["segments"] = shown
         dimensions.append(out)
-
-    composition = _composition(dimensions, delta)
-    screened = sum(len(d["segments"]) for d in dimensions)      # every segment looked at, for the multiplicity correction
-    for out in dimensions:
-        out["segments"] = out["segments"][:budget.max_segments]
 
     ranked = []
     for dim in dimensions:
@@ -912,13 +925,16 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
     if budget.exhausted:
         unresolved.append(f"The investigation stopped at its {budget.exhausted.replace('_', ' ')} limit.")
     if not dims:
-        unresolved.append("The dataset has no categorical column with between 2 and 50 values to compare by.")
+        fixed = ", ".join(sorted(str(c) for c in held if c in df.columns))
+        unresolved.append(f"No column is left to compare by: the question fixes {fixed} to one value, and no other "
+                          "categorical column has between 2 and 50 values." if fixed else
+                          "The dataset has no categorical column with between 2 and 50 values to compare by.")
     low_only = bool(ranked) and all(r["evidence_quality"] == "low" for r in ranked[:3])
     if low_only:
         unresolved.append("The leading contributors rest on few rows or do not hold in both halves of the periods.")
 
     evidence = _statistical_evidence(df, profile, formula, label, base_filters, time_column, period_a, period_b,
-                                     total_a, total_b, ranked, budget, screened)
+                                     total_a, total_b, ranked, budget)
     overall, comparability, pre_trend = evidence["overall"], evidence["comparability"], evidence["pre_trend"]
     if scale != 1.0:
         # Unequal lengths are handled by the scaling above, so they are no longer a reason to distrust the result.
@@ -927,6 +943,7 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
         comparability["length_adjusted"] = True
     if comparability["issues"]:
         unresolved.append("The two periods are not fully comparable: " + "; ".join(comparability["issues"]) + ".")
+    hypotheses = _hypotheses(ranked, dimensions, pvm, delta, overall, comparability, explain_pct if scale != 1.0 else pct)
     trending = (pre_trend["status"] == "ok" and pre_trend["significant"] and pre_trend["same_direction"]
                 and (pre_trend["share"] or 0) >= STRONG_SHARE)
     if trending:
@@ -941,7 +958,6 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
                           f"metric's ordinary variation ({_p_text(overall['p_value'])}), so the contributors below may "
                           "be describing noise.")
 
-    hypotheses = _hypotheses(ranked, dimensions, pvm, delta, within_noise)
     conclusive = bool(ranked) and not low_only and not within_noise and not comparability["issues"]
     direction = "rose" if delta > 0 else "fell"
     summary = (f"{label} {direction} from {_fmt(total_a)} to {_fmt(total_b)} "
@@ -952,22 +968,30 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
         summary += (f" The later period is {_fmt(days_b)} days against {_fmt(days_a)}, which alone accounts for "
                     f"{_fmt(length_effect)}; like for like the change is {_fmt(explain)}"
                     f"{f' ({explain_pct:+.1f}%)' if explain_pct is not None else ''}.")
+    wrong = _asked_the_other_way(spec.get("question") or "", explain)
+    if wrong:           # "why did it decrease?" about a figure that rose is answered by saying so first
+        moved = "rose" if explain > 0 else "fell"
+        basis = " like for like (per day of period length)" if scale != 1.0 else " between these periods"
+        summary = f"The question speaks of {wrong}, but {label} {moved}{basis}. " + summary
     lead = next((r for r in ranked if (r["share_of_change"] or 0) > 0), ranked[0] if ranked else None)
-    mix_text = _composition_text(composition[0], label, delta) if composition else ""
-    if mix_text:
-        summary += " " + mix_text
-    if lead is not None and not (composition and composition[0]["paradox"]):    # no one segment "contributed" to a paradox
+    if lead is not None:
         summary += (f" The largest measured contributor is {lead['dimension']} = {lead['segment']}, accounting for "
                     f"{lead['share_of_change'] * 100:.0f}% of {of_what} ({lead['evidence_quality']} evidence quality)"
                     + ("; other segments moved the other way." if lead["share_of_change"] > 1 else "."))
-    if pvm and pvm["reconciles"] and scale == 1.0:
-        # On periods of unequal length the split is of the raw totals, so its volume effect
-        # contains the extra days; it stays in the evidence table, labelled, and out of the summary.
-        summary += f" Price effect {_fmt(pvm['price_effect'])}, volume effect {_fmt(pvm['volume_effect'])}."
+    if pvm and pvm["reconciles"] and (scale == 1.0 or re.search(r"\b(?:price|pricing|volume|mix)\b", spec.get("question") or "", re.I)):
+        # On periods of unequal length the split is of the raw totals, so its volume effect contains the extra days: it
+        # is given in the summary only when the question asks for it, and says so
+        mix = pvm.get("mix_effect")
+        summary += (f" Price effect {_fmt(pvm['price_effect'])}, volume effect {_fmt(pvm['volume_effect'])}"
+                    + (f" (of which a change in the mix of {pvm['by']}: {_fmt(mix)})" if mix is not None else "")
+                    + (f", sold or lost in segments present in only one period {_fmt(pvm['entry_exit_effect'])}"
+                       if abs(pvm["entry_exit_effect"]) > 1e-9 else "")
+                    + ("." if scale == 1.0 else f"; the periods differ in length ({_fmt(days_b)} days against {_fmt(days_a)}), "
+                       "so the volume effect includes the effect of the extra days."))
     if overall["status"] == "ok":
         bounds = (f"{overall['level'] * 100:.0f}% interval {_fmt(overall['low'])} to {_fmt(overall['high'])}"
                   if overall.get("low") is not None and overall.get("high") is not None else "no interval is available")
-        summary += (f" Per {overall['bucket']}, the level differs by {_fmt(overall['estimate'])} "
+        summary += (f" Per {overall.get('unit') or overall['bucket']}, the level differs by {_fmt(overall['estimate'])} "
                     f"({bounds}, {_p_text(overall['p_value'])})"
                     + ("." if overall["significant"] else ", which is within its ordinary variation."))
     if comparability["issues"]:
@@ -975,7 +999,7 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
     elif not conclusive:
         summary += " The evidence is not strong enough to single out a contributor."
     length = {"days_a": days_a, "days_b": days_b, "effect": length_effect} if scale != 1.0 else None
-    evidence_table = _evidence_table(ranked, pvm, delta, comparability, length, pre_trend if trending else None, within_noise)
+    evidence_table = _evidence_table(ranked, pvm, delta, comparability, length, pre_trend if trending else None)
     follow_ups = _follow_ups(ranked, drilldowns, dims, skipped, comparability, overall, period_b, low_only, pre_trend, lead)
 
     charts = []
@@ -1002,16 +1026,10 @@ def investigate(df: pd.DataFrame, profile: dict, spec: dict, budget: Budget | No
         except (me.FormulaError, ValueError, KeyError, TypeError) as e:   # the decomposition stands without it
             root_cause = {"error": f"The root-cause evidence layer could not run: {e}"}
 
-    diagnosis = (root_cause or {}).get("diagnosis")
-    if mix_text and diagnosis and diagnosis["code"] != "possible_artefact":   # a recording problem still comes first
-        root_cause["diagnosis"] = {**diagnosis, "code": "composition_shift", "headline": (
-            f"{label} {direction} from {_fmt(total_a)} to {_fmt(total_b)}. {mix_text} Find out why the mix moved before "
-            "looking for a change inside one segment.")}
-
     return {
         **base, "status": "complete" if conclusive else "inconclusive", "summary": summary, "root_cause": root_cause,
         "decomposition_method": "additive" if formula.is_additive else "rate_and_mix" if parts else "not_decomposable",
-        "dimensions": dimensions, "ranked_contributors": ranked[:15], "price_volume": pvm, "composition": composition,
+        "dimensions": dimensions, "ranked_contributors": ranked[:15], "price_volume": pvm,
         "drilldowns": drilldowns, "hypotheses": hypotheses, "unresolved": unresolved,
         "alternative_explanations": alternatives, "caveats": CAVEATS, "charts": charts,
         "change_evidence": {"overall": overall, "pre_trend": pre_trend, "family": evidence["family"]},
@@ -1036,7 +1054,9 @@ def _compact_stat(result: dict | None, bucket: str = "") -> dict:
                        buckets=(result.get("sample") or {}).get("groups"))
         return out
     interval, test = result.get("interval") or {}, result.get("test") or {}
+    unit = (result.get("details") or {}).get("unit")
     return {"status": "ok", "method": result.get("method_label"), "bucket": bucket, "estimate": result.get("estimate"),
+            **({"unit": unit} if unit and unit != bucket else {}),
             "low": interval.get("low"), "high": interval.get("high"), "level": interval.get("level"),
             "p_value": test.get("p_value"), "alpha": result.get("alpha"), "significant": bool(result.get("significant")),
             "interval_unavailable": result.get("interval_unavailable"),
@@ -1044,22 +1064,21 @@ def _compact_stat(result: dict | None, bucket: str = "") -> dict:
 
 
 def _statistical_evidence(df, profile, formula, label, base_filters, time_column, period_a, period_b,
-                          total_a, total_b, ranked, budget, screened: int = 0) -> dict:
+                          total_a, total_b, ranked, budget) -> dict:
     """Uncertainty for the change and for its leading contributors.
 
     Each is tested as a series of time buckets (days, usually) with
     autocorrelation-robust errors, never row by row: thousands of rows from the
     same few days are not thousands of independent observations. The
-    contributors' p-values are Holm-adjusted over every segment screened, not
-    only the ones tested: the tested segments were picked because they moved
-    most, and picking the largest of many is how noise gets mistaken for a
-    finding. Attaches `statistic` to the ranked rows in place."""
+    contributors' p-values are Holm-adjusted as one family, because looking at
+    several segments and reporting the one that moved is how noise gets
+    mistaken for a finding. Attaches `statistic` to the ranked rows in place."""
     from app import analysis_ops as ops           # imports this module, so not at the top
     from app.stats import selector as stat
 
     ctx = ops.AnalysisContext(formula=formula, label=label, base_filters=base_filters, time_column=time_column,
                               period_a=list(period_a), period_b=list(period_b), profile=profile,
-                              total_a=total_a, total_b=total_b)
+                              total_a=total_a, total_b=total_b, stamp_months=period_stamp_months(df[time_column]))
 
     def level_shift(filters: list[dict] | None, what: str) -> dict:
         if not budget.spend():
@@ -1116,15 +1135,12 @@ def _statistical_evidence(df, profile, formula, label, base_filters, time_column
     for r in ranked[STAT_CONTRIBUTORS:]:
         r["statistic"] = {"status": "not_run", "reason": f"only the {STAT_CONTRIBUTORS} leading contributors are tested"}
     ok = [r["statistic"] for r in tested if r["statistic"]["status"] == "ok" and r["statistic"]["p_value"] is not None]
-    screened = max(screened, len(ok))
-    # An untested segment enters as p = 1, which can only make the adjustment stricter than if it had been tested.
-    padded = [s["p_value"] for s in ok] + [1.0] * (screened - len(ok))
-    for s, adjusted in zip(ok, stat.adjust_family(padded, "holm") if ok else []):
+    for s, adjusted in zip(ok, stat.adjust_family([s["p_value"] for s in ok], "holm") if ok else []):
         s["p_adjusted"] = adjusted
         s["significant"] = adjusted < (s.get("alpha") or 0.05)
     return {"overall": overall, "comparability": comparability, "pre_trend": pre_trend,
-            "family": {"method": "Holm", "comparisons": len(ok), "screened": screened,
-                       "note": f"p-values of the contributors are adjusted for all {screened} segments screened"}}
+            "family": {"method": "Holm", "comparisons": len(ok),
+                       "note": "p-values of the contributors are adjusted together, as one family of tests"}}
 
 
 def _support(r: dict) -> str:
@@ -1157,7 +1173,7 @@ def _row_limitations(r: dict) -> list[str]:
 
 
 def _evidence_table(ranked: list[dict], pvm: dict | None, delta: float, comparability: dict,
-                    length: dict | None = None, pre_trend: dict | None = None, within_noise: bool = False) -> list[dict]:
+                    length: dict | None = None, pre_trend: dict | None = None) -> list[dict]:
     """One row per candidate explanation. `kind` separates what was measured in
     the data ("measured": a location of the change) from what was not and
     cannot be read off it ("hypothesis")."""
@@ -1183,9 +1199,6 @@ def _evidence_table(ranked: list[dict], pvm: dict | None, delta: float, comparab
     for r in ranked[:8]:
         offset = (r["share_of_change"] or 0.0) < 0
         support, limits = _support(r), _row_limitations(r)
-        if within_noise and support in ("strong", "moderate"):
-            support = "weak"
-            limits = limits + ["the overall change is within the metric's ordinary variation, so there may be no change to locate"]
         if uncomparable and support == "strong":
             support = "moderate"
             limits = limits + ["the two periods are not fully comparable, so the size of this contribution is uncertain"]
@@ -1249,40 +1262,71 @@ def _follow_ups(ranked, drilldowns, dims, skipped, comparability, overall, perio
     return out
 
 
-def _hypotheses(ranked: list[dict], dimensions: list[dict], pvm: dict | None, delta: float,
-                within_noise: bool = False) -> list[dict]:
-    """Candidate explanations, each with the test that was applied and what it showed."""
+def _hypotheses(ranked: list[dict], dimensions: list[dict], pvm: dict | None, delta: float, overall: dict,
+                comparability: dict, change_pct: float | None) -> list[dict]:
+    """Candidate explanations, each with the test that was applied, what it showed and how far that can be relied on.
+    None is "supported" when the change may be ordinary variation, when its own part may be, or when the periods
+    cannot be compared."""
+    issues = ["the two periods are not fully comparable"] if comparability.get("issues") else []
+    tested = overall.get("status") == "ok"
+    noise = tested and not overall.get("significant")
+    whole = "within_variation" if noise else "clear_overall" if tested else "not_tested"
+    practical = "not_assessed" if change_pct is None else "material" if abs(change_pct) >= MATERIAL_CHANGE_PCT else "small"
+
+    def judged(status: str, grades: dict) -> tuple[str, str]:
+        """The status after the evidence, and why it was taken down."""
+        if status != "supported":
+            return status, ""
+        if issues:
+            return "inconclusive", " Not established: the two periods are not fully comparable."
+        if grades["statistical"] == "within_variation":
+            return "inconclusive", " Not established: the difference is within ordinary variation, so this may be noise."
+        return status, ""
+
     out = []
     for r in ranked[:4]:
         share = r["share_of_change"] or 0.0
-        if share >= STRONG_SHARE and r["evidence_quality"] != "low" and not within_noise:
+        if share >= STRONG_SHARE and r["evidence_quality"] != "low":
             status = "supported"
         elif share >= 0.2:
             status = "weak"
         else:
             status = "not_supported"
+        own = r.get("statistic") or {}
+        statistical = whole
+        if own.get("status") == "ok" and not noise:
+            statistical = "clear" if own.get("significant") else "within_variation"
+        problems = list(issues)
+        if r["evidence_quality"] == "low":
+            problems.append("few rows, or the direction does not hold in both halves of the periods")
+        grades = grading.grade(statistical=statistical, practical=practical, share=share, problems=problems)
+        status, why = judged(status, grades)
         out.append({
             "hypothesis": f"The change is concentrated in {r['dimension']} = {r['segment']}.",
-            "test": "Share of the total change located in this segment, with row counts in both periods and a "
-                    "same-direction check across the two halves of each period.",
+            "test": "Share of the total change located in this segment, with row counts in both periods, a "
+                    "same-direction check across the two halves of each period and a test of the segment's own series.",
             "result": f"{share * 100:.0f}% of the change; rows {r['rows_a']} -> {r['rows_b']}; "
-                      f"consistent across halves: {r['consistent_across_halves']}.",
-            "status": status, "evidence_quality": r["evidence_quality"],
+                      f"consistent across halves: {r['consistent_across_halves']}.{why}",
+            "status": status, "evidence_quality": r["evidence_quality"], "grades": grades,
         })
     if dimensions and max(d["concentration"] for d in dimensions) < 0.5:
+        grades = grading.grade(statistical=whole, practical=practical, problems=issues)
+        status, why = judged("supported", grades)
         out.append({"hypothesis": "The change is broad-based rather than located in particular segments.",
                     "test": "Concentration of the change in the two largest segments of every dimension examined.",
-                    "result": "No dimension has more than half of the movement in its two largest segments.",
-                    "status": "supported", "evidence_quality": "medium"})
+                    "result": "No dimension has more than half of the movement in its two largest segments." + why,
+                    "status": status, "evidence_quality": "medium", "grades": grades})
     if pvm is not None and pvm["reconciles"]:
         price, volume = pvm["price_effect"], pvm["volume_effect"]
         dominant = "price" if abs(price) > abs(volume) else "volume"
+        grades = grading.grade(statistical=whole, practical=practical, problems=issues,
+                               share=(price if dominant == "price" else volume) / delta if delta else None)
+        status, why = judged("supported" if abs(price - volume) > 0.2 * abs(delta) else "weak", grades)
         out.append({"hypothesis": f"The change is mainly a {dominant} effect.",
                     "test": "Price-volume decomposition on " + pvm["basis"] + ".",
                     "result": f"Price effect {_fmt(price)}, volume effect {_fmt(volume)}, entry/exit "
-                              f"{_fmt(pvm['entry_exit_effect'])} of a total change of {_fmt(delta)}.",
-                    "status": "supported" if abs(price - volume) > 0.2 * abs(delta) else "weak",
-                    "evidence_quality": "medium"})
+                              f"{_fmt(pvm['entry_exit_effect'])} of a total change of {_fmt(delta)}.{why}",
+                    "status": status, "evidence_quality": "medium", "grades": grades})
     return out
 
 
@@ -1291,7 +1335,7 @@ def _inconclusive(label: str, formula: me.Formula, spec: dict, budget: Budget, r
         "status": "inconclusive", "summary": reason,
         "metric": {"label": label, "formula": formula.text, "filters": spec.get("filters") or []},
         "periods": {}, "totals": {}, "decomposition_method": "none", "dimensions": [], "ranked_contributors": [],
-        "price_volume": None, "composition": [], "drilldowns": [], "hypotheses": [], "unresolved": [reason],
+        "price_volume": None, "drilldowns": [], "hypotheses": [], "unresolved": [reason],
         "alternative_explanations": [], "caveats": CAVEATS, "charts": [], "budget": budget.used(),
         "change_evidence": {"overall": {"status": "not_run", "reason": reason},
                             "pre_trend": {"status": "not_run", "reason": reason}, "family": None},

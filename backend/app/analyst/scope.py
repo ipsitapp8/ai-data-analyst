@@ -25,6 +25,10 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
           "november", "december"]
 _MONTH_RE = re.compile(r"\b(" + "|".join(MONTHS + [m[:3] for m in MONTHS if m != "may"]) + r")\b\.?(?:\s+(\d{4}))?", re.I)
 _YEAR_RE = re.compile(r"\b(?:in|during|for|of)\s+(\d{4})\b", re.I)
+_ORD = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "last": 0, "final": 0}
+_HALF_RE = re.compile(r"\b(?:(first|1st|second|2nd|last|final)\s+half\s+(?:of\s+)?|h([12])\s*)(\d{4})\b", re.I)
+_QUARTER_RE = re.compile(r"\b(?:(first|1st|second|2nd|third|3rd|fourth|4th|last|final)\s+quarter\s+(?:of\s+)?|q([1-4])\s*)"
+                         r"(\d{4})\b", re.I)
 
 
 # "expected", "expect" -- not "life expectancy", which is a measure, not a prediction
@@ -149,6 +153,35 @@ def _time(df: pd.DataFrame, message: str) -> dict | None:
     from app.analyst.intent import _OPEN, _RANGE  # noqa: PLC0415
     if _RANGE.search(message) or _OPEN.search(message):
         return None                     # "between 1 and 15 August": a date range (intent.explicit_period), not August
+    # "the second half of 2024", "H2 2024", "Q3 2024", "the third quarter of 2024": a set of months of one year
+    for rx, size in ((_HALF_RE, 6), (_QUARTER_RE, 3)):
+        h = rx.search(message)
+        if h:
+            k = int(h.group(2)) if h.group(2) else _ORD[h.group(1).lower()] or 12 // size
+            year = int(h.group(3))
+            months = list(range((k - 1) * size + 1, k * size + 1))
+            word = "half" if size == 6 else "quarter"
+            return {"column": col, "year": year, "month": None, "months": months,
+                    "label": f"{MONTHS[months[0] - 1].capitalize()}–{MONTHS[months[-1] - 1].capitalize()} {year} "
+                             f"(the {['first', 'second', 'third', 'fourth'][k - 1]} {word})"}
+    # "from March to June 2024", "between March and June", "Mar–Jun 2024": every month of the span, never only the first
+    mon = "(" + "|".join(sorted(MONTHS + [m[:3] for m in MONTHS] + ["sept"], key=len, reverse=True)) + r")\.?(?![a-z])"
+    rng = re.search(rf"\b(?:(?:from|between)\s+)?{mon}(?:\s+((?:19|20)\d\d))?\s*(?:to|through|thru|till|until|-|–|—|and)\s*"
+                    rf"{mon}(?:\s+((?:19|20)\d\d))?\b", message, re.I)
+    if rng and (rng.group(0).lower().startswith("between") or not re.search(r"\band\b", rng.group(0), re.I)):
+        a = next(i + 1 for i, x in enumerate(MONTHS) if x.startswith(rng.group(1).lower()[:3]))
+        b = next(i + 1 for i, x in enumerate(MONTHS) if x.startswith(rng.group(3).lower()[:3]))
+        y1, y2 = rng.group(2), rng.group(4)
+        other = _YEAR_RE.search(message[:rng.start()] + " " + message[rng.end():])
+        year = int(y2 or y1) if (y2 or y1) else (int(other.group(1)) if other else None)
+        if y1 and y2 and y1 != y2:
+            return None             # "March 2024 to June 2025": a date range across years, not one year's months
+        months = list(range(a, b + 1)) if a <= b else list(range(a, 13)) + list(range(1, b + 1))
+        if a > b:
+            year = None             # "November to February" runs across a year end: the months, of any year
+        return {"column": col, "year": year, "month": None, "months": months,
+                "label": f"{MONTHS[a - 1].capitalize()}–{MONTHS[b - 1].capitalize()} "
+                         + (str(year) if year else "(any year)")}
     m = _MONTH_RE.search(message)
     if m and not re.search(r"\b(by|per|each|every|monthly)\s+month", message, re.I):
         name = m.group(1).lower()
@@ -241,8 +274,9 @@ def establish(message: str, df: pd.DataFrame, memory: dict | None = None) -> dic
     except Exception:  # noqa: BLE001 - the scope never fails because the reader could not read a message
         req = None
     if req is not None:
+        scoped = set(entities)          # columns already scoped above; every long-column name given is kept ("TCS and Accenture")
         for c, v in req.entities:
-            if c in df.columns and df[c].nunique() > 50 and c not in entities:
+            if c in df.columns and df[c].nunique() > 50 and c not in scoped:
                 entities.setdefault(c, [])
                 if v not in entities[c]:
                     entities[c].append(v)
@@ -437,6 +471,8 @@ def mask(df: pd.DataFrame, scope: dict | None) -> pd.Series:
             keep &= d.dt.year == t["year"]
         if t.get("month"):
             keep &= d.dt.month == t["month"]
+        if t.get("months"):
+            keep &= d.dt.month.isin(t["months"])
     return keep
 
 
@@ -450,7 +486,9 @@ def describe(scope: dict | None, n_in: int | None = None, n_all: int | None = No
     if scope.get("period"):
         parts.append(f"{scope['period']['column'].replace('_', ' ')}: {scope['period']['label']}")
     t = scope.get("time")
-    if t:
+    if t and t.get("label"):
+        parts.append(f"{t['column'].replace('_', ' ')} in {t['label']}")
+    elif t:
         parts.append(f"{t['column'].replace('_', ' ')} in "
                      + (f"{MONTHS[t['month'] - 1].capitalize()} " if t.get("month") else "")
                      + (str(t["year"]) if t.get("year") else "(any year)"))
@@ -494,6 +532,8 @@ def as_exclusions(scope: dict) -> list[dict]:
             cond.append(f"year({t['column']}) != {t['year']}")
         if t.get("month"):
             cond.append(f"month({t['column']}) != {t['month']}")
+        if t.get("months"):
+            cond.append(f"month({t['column']}) < {t['months'][0]} or month({t['column']}) > {t['months'][-1]}")
         if cond:
             out.append({"reason": "outside " + describe({"entities": {}, "time": t}).split(" in ", 1)[-1],
                         "where": " or ".join(cond)})

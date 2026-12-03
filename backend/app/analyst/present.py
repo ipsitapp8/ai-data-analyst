@@ -154,7 +154,11 @@ def trend(r: dict) -> str:
     from app.analyst.explain import extreme_text
     ch = r["change_pct"]
     return "\n".join([
-        f"### {('Average' if r['aggregation'] == 'avg' else 'Total')} {r['value']} by {r['frequency']}",
+        f"### {('Average' if r['aggregation'] == 'avg' else 'Number of' if r['aggregation'] == 'count' else 'Total')} "
+        f"{r['value']} by {r['frequency']}",
+        *([f"Counted from `{r['date']}`: {r['records']:,} records with a date"
+           + (f"; {r['undated']:,} without a date were left out" if r.get('undated') else "") + "."]
+          if r["aggregation"] == "count" else []),
         f"From **{f(r['first']['value'])}** in {r['first']['period']} to **{f(r['last']['value'])}** in "
         f"{r['last']['period']}: a change of {f(r['change'])}" + (f" ({ch:+.1f}%)" if ch is not None else "") + ".",
         ((extreme_text({p_["period"]: p_["value"] for p_ in (r.get("whole_points") or r.get("points") or [])}, bold=False)
@@ -216,6 +220,28 @@ def scenario(r: dict) -> str:
                               f"of each {m['target']} class:", "", "| class | before | after |", "|---|---:|---:|"]
                 lines += [f"| {c['class']} | {f(c['before'], pct=True)} | {f(c['after'], pct=True)} |" for c in m["class_shares"]]
             lines.append(f"_{m['caution']}_")
+    elif k == "multi_column_change":
+        lines = ["### Scenario: " + "; ".join(f"{c['column']} {c.get('label') or format(c['change_pct'], '+g') + '%'}"
+                                              for c in r["changes"]), "",
+                 "| | observed (baseline) | hypothetical | difference |", "|---|---:|---:|---:|"]
+        lines += [f"| total {c['column']} ({c.get('label') or format(c['change_pct'], '+g') + '%'}) | {f(c['observed'])} | {f(c['hypothetical'])} | "
+                  f"{f(c['difference'])} |" for c in r["changes"]]
+        dv = r.get("derived")
+        if dv:
+            p_, m_ = dv["profit"], dv["margin_pct"]
+            lines.append(f"| profit (recomputed) | {f(p_['observed'])} | {f(p_['hypothetical'])} | {f(p_['difference'])} |")
+            if m_["observed"] is not None and m_["hypothetical"] is not None:
+                lines.append(f"| margin % (recomputed) | {m_['observed']:.2f}% | {m_['hypothetical']:.2f}% | "
+                             f"{(m_['hypothetical'] - m_['observed']) + 0.0 if abs(m_['hypothetical'] - m_['observed']) >= 0.005 else 0.0:+.2f} points |")
+            lines += ["", f"_Recomputed with {dv['formula']}._"]
+        elif r.get("derived_note"):
+            lines += ["", f"_Note: {r['derived_note']}._"]
+        if r.get("by_group"):
+            cols = [c["column"] for c in r["changes"]]
+            lines += ["", "| group | " + " | ".join(f"{c} observed | {c} hypothetical" for c in cols) + " |",
+                      "|---|" + "---:|" * (2 * len(cols))]
+            lines += ["| " + g["group"] + " | " + " | ".join(f"{f(g[c]['observed'])} | {f(g[c]['hypothetical'])}"
+                                                          for c in cols) + " |" for g in r["by_group"][:10]]
     elif k == "conversion_change":
         o, h = r["observed"], r["hypothetical"]
         lines = [f"### Scenario: conversion rate becomes {r['to_rate'] * 100:g}%", "",
@@ -314,7 +340,8 @@ def _charts(tool: str, r: dict) -> list[dict]:
                     [{"column": x["column"], "difference %": x["difference_pct"]} for x in r["numeric"][:8]
                      if x["difference_pct"] is not None])
     if tool == "trend":
-        return [{"type": "line", "title": f"{r['value']} by {r['frequency']}", "x": "period", "y": r["value"],
+        return [{"type": "line", "title": ("number of " if r.get("aggregation") == "count" else "") +
+                 f"{r['value']} by {r['frequency']}", "x": "period", "y": r["value"],
                  "data": [{"period": pt["period"], r["value"]: pt["value"]} for pt in r["points"]]}]
     if tool == "missing_values":
         return _bar("missing values by column", "column", "missing",
@@ -322,6 +349,10 @@ def _charts(tool: str, r: dict) -> list[dict]:
     if tool == "outliers":
         return _bar("unusual values by column", "column", "unusual values",
                     [{"column": o["column"], "unusual values": o["count"]} for o in r["columns"]])
+    if tool == "multi_column_change":
+        return _bar("observed vs hypothetical totals", "measure", "total",
+                    [{"measure": f"{c['column']} ({case})", "total": c[case]} for c in r["changes"]
+                     for case in ("observed", "hypothetical")])
     if tool == "column_change":
         return _bar(f"{r['column']}: observed vs hypothetical total", "case", r["column"],
                     [{"case": "observed", r["column"]: r["observed"]["total"]},

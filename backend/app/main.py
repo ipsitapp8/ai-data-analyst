@@ -12,11 +12,12 @@ from fastapi import Depends, FastAPI, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from app import config, data_quality, fallbacks, jobs, provenance, stored_files
+from app import config, dashboard_requests, data_quality, fallbacks, jobs, provenance, stored_files
 from app.database import get_db, init_db
 from app.dataset_versions import add_version, latest_version, version_count
 from app.logging_config import setup_logging
 from app.models import (
+    RunEvent,
     AnalysisJob,
     AuditTrail,
     CriticReview,
@@ -138,6 +139,14 @@ def on_shutdown() -> None:
     jobs.stop_workers()
 
 
+def _gateway_status() -> dict:
+    from app import llm_gateway
+    try:
+        return llm_gateway.status()
+    except Exception:  # noqa: BLE001 - health check must report, not raise
+        return {}
+
+
 @app.get("/api/health")
 def health(db: Session = Depends(get_db)):
     from sqlalchemy import text
@@ -162,10 +171,13 @@ def health(db: Session = Depends(get_db)):
         "sandbox": sandbox,
         "gemini_key_configured": bool(config.GEMINI_API_KEY),
         "llama_key_configured": bool(config.LLAMA_API_KEY),
+        "backup_provider": config.BACKUP_PROVIDER if config.LLAMA_API_KEY else None,
         # Model identifiers, never keys: a retired model fails every request whatever the key.
         "gemini_model": config.GEMINI_MODEL,
         "llama_model": config.LLAMA_MODEL,
         "llm_failover_enabled": config.LLM_FAILOVER_ENABLED,
+        # Per provider: circuit state, last failure kind, latency, counts. Identifiers and numbers only, never keys.
+        "llm_gateway": _gateway_status(),
         "app_version": config.APP_VERSION,
         "jobs": {"queue_depth": queue.get("queue_depth", 0), "running": queue.get("running", 0),
                  "workers": config.JOB_WORKERS},
@@ -330,6 +342,25 @@ def replace_dataset_data(
     version = add_version(db, dataset, filename=file.filename, filepath=str(dest_path), profile=profile)
     _after_new_version(db, dataset, version)
     return _dataset_out(db, dataset)
+
+
+@app.post("/api/datasets/{dataset_id}/clean-index")
+def clean_dataset_index(
+    dataset_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    team: Team = Depends(get_current_team),
+):
+    """Drop a confirmed exported row-index column from a dataset stored before upload cleaning existed, as a new
+    version (the original version and earlier analyses are kept). Does nothing to an id column or any named column."""
+    from app import dataset_cleanup
+    dataset = db.get(Dataset, dataset_id)
+    if not dataset or dataset.team_id != team.id:
+        raise HTTPException(404, "Dataset not found")
+    out = dataset_cleanup.clean_stored_index(db, dataset)
+    if out["cleaned"]:
+        _after_new_version(db, dataset, latest_version(db, dataset))
+    return {**out, "dataset": _dataset_out(db, dataset).model_dump(mode="json")}
 
 
 @app.get("/api/datasets/{dataset_id}", response_model=DatasetProfile)
@@ -522,6 +553,8 @@ def get_status(
                 break
 
     job = db.query(AnalysisJob).filter_by(question_id=question_id).first()
+    offline_event = (db.query(RunEvent).filter(RunEvent.question_id == question_id, RunEvent.kind == "ai_fallback")
+                     .order_by(RunEvent.id.desc()).first())
     return StatusResponse(
         question_id=question.id,
         question_text=question.text,
@@ -535,6 +568,7 @@ def get_status(
         clarification=question.clarification_json,
         job=jobs.job_out(job) if job else None,
         fallback=fallbacks.describe(db, db.query(Investigation).filter_by(question_id=question_id).first()),
+        ai_notice=(offline_event.detail_json or {}).get("message") if offline_event else None,
     )
 
 
@@ -562,8 +596,15 @@ def get_dashboard(
     evidence_rows = db.query(EvidenceRecord).filter_by(dashboard_id=dash.id).all()
     evidence_by_element = {e.element_id: e.status for e in evidence_rows if e.element_id}
     evidence_counts: dict[str, int] = {}
+    by_type: dict[str, dict] = {}
     for e in evidence_rows:
         evidence_counts[e.status] = evidence_counts.get(e.status, 0) + 1
+        row = by_type.setdefault(e.claim_type, {"claims": 0})
+        row["claims"] += 1
+        row[e.status] = row.get(e.status, 0) + 1
+    plan_record = next((e for e in evidence_rows if e.claim_type == "analysis_completeness"), None)
+    narrative_record = next((e for e in evidence_rows if e.claim_type == "narrative"), None)
+    ai_narrative = (narrative_record.metric_json or {}).get("ai_narrative") if narrative_record else None
     return DashboardResponse(
         id=dash.id,
         question_id=question_id,
@@ -579,13 +620,17 @@ def get_dashboard(
                "evidence_status": evidence_by_element.get(k.get("element_id"))} for k in dash.kpis_json],
         charts=[{**c, "flagged": c.get("element_id") in flagged,
                  "evidence_status": evidence_by_element.get(c.get("element_id"))} for c in dash.charts_json],
-        evidence_summary={"claims": len(evidence_rows), **evidence_counts},
+        evidence_summary={"claims": len(evidence_rows), **evidence_counts, "by_type": by_type},
+        analysis_completeness=(plan_record.metric_json or {}) if plan_record else {},
+        ai_narrative=ai_narrative or "available",
         narrative_evidence_status=evidence_by_element.get(narr_element_id),
         route=question.route,
         dataset_fingerprint=version.content_sha256 if version else None,
         narrative=dash.narrative,
         view_overrides=_load_json_object(dash.view_overrides_json),
         created_at=dash.created_at,
+        chart_requests=dash.chart_requests_json or [],
+        completeness=dashboard_requests.completeness(dash.chart_requests_json or []),
     )
 
 

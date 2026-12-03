@@ -17,8 +17,11 @@ sees no context, and every function here then does nothing.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import dataclasses
 import datetime as dt
 import logging
+import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -73,6 +76,14 @@ class ProviderUnavailable(RunAborted, RuntimeError):
         "network": "the provider could not be reached over the network",
         "bad_request": "the provider rejected the request",
         "malformed_output": "the model did not return a usable answer",
+        "timed_out": "no answer arrived within the time allowed",
+        "quota_exhausted": "its usage quota is used up",
+        "billing": "the account has no active billing or API budget",
+        "billing_hold": "not called, because it reported no active billing a short while ago",
+        "model_config": "the configured model or endpoint does not exist for this key",
+        "circuit_open": "not called, because it failed repeatedly in the last minute (it is retried after a short pause)",
+        "no_time": "not called, because the time allowed for this step was used up",
+        "auth_rejected": "not called, because it refused the configured API key a few minutes ago",
     }
 
     def __init__(self, message: str = "", failures: list[dict] | None = None):
@@ -89,13 +100,24 @@ class ProviderUnavailable(RunAborted, RuntimeError):
     def describe(cls, failures: list[dict]) -> str:
         parts = []
         for f in failures:
-            who = str(f.get("provider") or "provider").capitalize()
+            name = str(f.get("provider") or "provider")
+            if name == "llama" and config.BACKUP_PROVIDER != "llama":      # the backup slot is served by another vendor: name it
+                name = config.BACKUP_PROVIDER
+            who = name.capitalize()
             if f.get("model") and f.get("kind") not in ("not_configured", "disabled"):
                 who += f" ({f['model']})"
             why = cls.WHY.get(f.get("kind"), "the request failed")
             status = f" (HTTP {f['status']})" if isinstance(f.get("status"), int) else ""
             parts.append(f"{who}: {why}{status}.")
         return " ".join(parts)
+
+
+class ModelTimeout(ProviderUnavailable):
+    """A model reply did not arrive in the time allowed. Handled like any other unreachable provider."""
+
+    def __init__(self, seconds: float):
+        super().__init__(failures=[{"provider": "AI model", "kind": "timed_out", "status": None, "model": ""}])
+        self.seconds = seconds
 
 
 @dataclass
@@ -114,6 +136,12 @@ class RunContext:
     cost_usd: float = 0.0
     providers: list[str] = field(default_factory=list)
     fallbacks: int = 0
+    # agent -> what actually served its LATEST model call under hybrid routing: provider, requested model, served
+    # model and model family (app/llm/families.py). The Critic uses served_history below, not this.
+    served: dict[str, dict] = field(default_factory=dict)
+    # Every hybrid-routed call this run served, in order: {"agent", "provider", "model", "served_model", "family"}.
+    # The Critic's independence is judged against this run's history only, never another run's.
+    served_history: list[dict] = field(default_factory=list)
     record: bool = True
 
     def usage(self) -> dict[str, Any]:
@@ -207,8 +235,63 @@ def is_cancel_requested() -> bool:
     return ctx.deadline_at is not None and dt.datetime.utcnow() >= ctx.deadline_at
 
 
+# Time kept back from a model wait so that the work after it can finish inside the run's deadline.
+_AFTER_MODEL_SECONDS = 30.0
+
+
+def model_call(fn: Callable[[], Any], limit: float) -> Any:
+    """`fn()`, waited for at most `limit` seconds and never into the last half minute of the run's deadline.
+
+    The call runs on its own thread so that a provider that never answers cannot hold the run past its deadline.
+    Cancellation is honoured while waiting. A call that is given up on is told to stop: its next checkpoint raises, so
+    it makes no further requests. Raises ModelTimeout when the time runs out."""
+    ctx = _current.get()
+    wait = limit
+    if ctx is not None and ctx.deadline_at is not None:
+        wait = min(wait, (ctx.deadline_at - dt.datetime.utcnow()).total_seconds() - _AFTER_MODEL_SECONDS)
+    if wait <= 0:
+        raise ModelTimeout(0)
+    abandoned = threading.Event()
+    child = None
+    if ctx is not None:
+        parent_cancel = ctx.should_cancel
+        child = dataclasses.replace(ctx, providers=list(ctx.providers), should_cancel=lambda: abandoned.is_set()
+                                    or (parent_cancel is not None and parent_cancel()))
+    box: dict[str, Any] = {}
+    context = contextvars.copy_context()
+
+    def work() -> None:
+        if child is not None:
+            _current.set(child)
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the waiting thread
+            box["error"] = e
+
+    thread = threading.Thread(target=context.run, args=(work,), name="model-call", daemon=True)
+    started = time.monotonic()
+    thread.start()
+    try:
+        while thread.is_alive() and time.monotonic() - started < wait:
+            thread.join(min(0.25, max(0.0, wait - (time.monotonic() - started))))
+            if thread.is_alive():
+                checkpoint()
+        if thread.is_alive():
+            raise ModelTimeout(wait)
+    finally:
+        abandoned.set()
+        if ctx is not None:
+            for name in ("llm_calls", "tokens_in", "tokens_out", "cost_usd", "fallbacks"):
+                setattr(ctx, name, getattr(child, name))
+            ctx.providers[:] = child.providers
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def _price(provider: str) -> tuple[float, float]:
-    raw = config.LLM_PRICE_GEMINI if provider.startswith("gemini") else config.LLM_PRICE_LLAMA
+    own = getattr(config, f"LLM_PRICE_{provider.split(':')[0].upper()}", "") if provider.isidentifier() else ""
+    raw = config.LLM_PRICE_GEMINI if provider.startswith("gemini") else (own or config.LLM_PRICE_LLAMA)
     try:
         a, b = (float(x) for x in raw.split(","))
         return a, b
@@ -247,8 +330,9 @@ def record_event(kind: str, name: str = "", detail: dict | None = None, duration
 
 
 def note_llm_call(provider: str, model: str, tool_name: str, tokens_in: int | None, tokens_out: int | None,
-                  duration_ms: int, fallback: bool = False, ok: bool = True) -> None:
-    """Called by the provider adapters after every model call."""
+                  duration_ms: int, fallback: bool = False, ok: bool = True, served_model: str | None = None) -> None:
+    """Called by the provider adapters after every model call. ``served_model`` is the model the provider reports
+    it actually ran, when that can differ from the requested ``model`` (NVIDIA, OpenRouter); recorded separately."""
     ctx = _current.get()
     t_in, t_out = int(tokens_in or 0), int(tokens_out or 0)
     cost = estimate_cost(provider, t_in, t_out)
@@ -265,7 +349,7 @@ def note_llm_call(provider: str, model: str, tool_name: str, tokens_in: int | No
     record_event("llm_call", tool_name, {
         "provider": provider, "model": model, "tokens_in": t_in, "tokens_out": t_out,
         "tokens_known": tokens_in is not None, "estimated_cost_usd": round(cost, 6),
-        "fallback": fallback, "ok": ok,
+        "fallback": fallback, "ok": ok, **({"served_model": served_model} if served_model else {}),
     }, duration_ms)
 
 

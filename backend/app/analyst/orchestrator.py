@@ -7,6 +7,7 @@ import threading
 import time
 from collections import OrderedDict
 
+import numpy as np
 import pandas as pd
 
 import re
@@ -58,6 +59,8 @@ def ask(message: str, df: pd.DataFrame | None, memory: dict, use_model: bool | N
         filename: str | None = None, document: dict | None = None) -> dict:
     started = time.monotonic()
     model_on = planner.model_available() if use_model is None else use_model
+    if df is not None:
+        message = _comparatives(message, df)
     before = memory.get("_turn")
     out = _ask_turn(message, df, memory, use_model, model_on, filename, document, started)
     if out.get("plan_source") == "input_check":
@@ -118,6 +121,17 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
     # pending clarification continues that request, a reply to the question asked is folded into it, a correction
     # changes it, "forget that" drops it. Deterministic, so a model outage cannot lose the task.
     said = message
+    last_ds = memory.get("_last_ds") or {}
+    if df is not None and last_ds.get("route") == "compound" and not memory.get("_compound_legacy") and \
+            not any(i.get("kind") == "clarify" for i in last_ds.get("items") or []):
+        # "for Pune instead", "now only Mumbai" after a request of several items: the whole previous request, with that
+        # one change, before the correction layer rebuilds it as a single question (which kept one item of two)
+        fu = _compound_followup(message, df, memory, model_on, started, filename)
+        if fu is not None:
+            out = _finish(_verify_answer(fu, message, df, memory, model_on, started), message, df, memory, None, started)
+            _remember_deliverables(message, df, memory, out)
+            conversation.record(memory, message, out)
+            return out
     res = conversation.resolve(message, memory, df)
     if res and res.get("reply"):
         out = _reply(res["reply"], "conversation_state", model_on, started,
@@ -131,6 +145,17 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
     # A file of several tables stacked in one sheet: the question is answered on ONE of them, chosen before any
     # measure, group or filter is read, so no other table's records or empty columns take part (app/analyst/tables.py)
     df, message, table_note = _logical_table(message, df, memory)
+    # a file that records no revenue but has quantity, price (and a discount): revenue is the one calculation every page uses
+    # (app.revenue), worked out record by record and added as a column, so a total, a ranking and a trend agree with the rest
+    if not isinstance(table_note, dict) and not any(str(c).strip().lower() == "revenue" for c in df.columns):
+        from app import revenue as _revenue
+        from app.inquiry import money as _money
+        if _revenue.asks_revenue(message):
+            made, _ = _money.calculation(df)
+            if made:
+                df = _money.with_calculated(df, {**made, "column": "revenue"})
+                line = "_Revenue is not recorded in this data; it is calculated record by record: " + " ".join(made["notes"]) + "_"
+                table_note = f"{table_note}\n\n{line}" if table_note else line
     # "within the highest-revenue region": the group is found from the data (shared ranking rule) and the question
     # then reads "within East" for every later step -- scope, planner and verifier see one, named group
     ranked = scoping.superlative_group(message, df) if not isinstance(table_note, dict) else None
@@ -170,7 +195,9 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         read_as.append(f"“{w}” read as `{c}` (the only column measuring it)" if w not in _sem.MONEY_IN_WORDS else
                        f"“{w}” read as `{c}` — {_sem.money_in_columns(df)[1]}; say if you mean something else")
     chart_kind = followup.chart_request(message)
-    stopped = _stated_gate(message, df, memory, model_on, started)
+    stopped = _money_verb_gate(message, df, model_on, started)
+    if stopped is None:
+        stopped = _stated_gate(message, df, memory, model_on, started)
     if stopped is not None:
         out = _finish(stopped, message, df, memory, None, started)
         if read_as:
@@ -180,7 +207,16 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         conversation.record(memory, message, out)
         return out
     try:
-        out = _dispatch(message, df, memory, model_on, filename, started, chart_kind)
+        if memory.get("_said"):
+            memory["_prev_said"] = memory["_said"]   # the previous request (context for the model decomposer)
+        memory["_said"] = said               # the user's own words, before any reference was resolved in place
+        from app.analyst import per_entity as _per_entity
+        # "Average revenue per customer": each customer's records added up, then averaged -- not the average of the records
+        # grouped by customer. A fixed reading, answered by Silt's own tool before any other path can take it.
+        if df is not None and _per_entity.plan(message.lower(), df):
+            out = _ask_planned(message, df, memory, False, started)
+        else:
+            out = _dispatch(message, df, memory, model_on, filename, started, chart_kind)
     except tools.RoleRefusal as e:
         # the aggregation asked for has no meaning for what the column is (an identifier averaged or ranked on, a
         # price or rate added up): said plainly, by whichever path met it -- never computed with a warning
@@ -198,7 +234,10 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         # define one exactly: a count, a distinct count, a rate, a combined total, a relation between two measures,
         # or a question in several clauses. Its program runs only if it passes the same verification as any answer.
         routed = _followup_from_last(message, df, memory, model_on, started) or \
-            _spec_route(message, df, memory, model_on, started)
+            _spec_route(message, df, memory, model_on, started) or \
+            _compound_followup(message, df, memory, model_on, started, filename) or \
+            _model_followup(message, df, memory, model_on, started, filename) or \
+            _comparison_question(message, df, memory, model_on, started)
         if routed is not None:
             out = routed
     if (out.get("plan") or {}).get("type") == "clarify" and (out["plan"].get("options") or []) and \
@@ -230,7 +269,7 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
     # completeness: every statistic or profile item the question names must be in the answer; anything missing is
     # said, so a partial answer is never presented as the whole one (app/analyst/requirements.py)
     if any(c.get("status") == "ok" for c in out.get("calls", [])) and out.get("plan_source") not in (
-            "conversation", "conversation_rules", "input_check", "withheld"):
+            "conversation", "conversation_rules", "input_check", "withheld", "compound"):
         from app.analyst import requirements
         gaps = requirements.missing_items(said, out.get("answer", ""))
         if gaps:
@@ -249,6 +288,7 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         out["notes"].insert(0, res["note"] + (f" Run as: “{message}”." if message != said else ""))
         out["understood_as"] = message
         out["plan"] = {**out.get("plan", {}), "conversation": res["kind"]}
+    _remember_deliverables(message, df, memory, out)
     conversation.record(memory, message, out)
     return out
 
@@ -292,6 +332,33 @@ def _answered_request(out: dict, message: str, df):
         if g:
             req.group = g
     return req
+
+
+_PRONOUN_ONLY = re.compile(r"^\W*(?:so\s+|and\s+|ok(?:ay)?,?\s+)?(?:is|are|was|has|have|did|does|will)\s+(?:it|this|that|they|things?)\b"
+                    r"|^\W*(?:which|what)(?:'s| is)?\s+(?:one|the one)\s+(?:is\s+)?(?:better|best|worse|worst|strongest|weakest)\b"
+                    r"|^\W*how\s+(?:is|are|did)\s+(?:it|this|that|they)\b", re.I)
+
+
+def _vague_subject(message: str, df, memory: dict) -> dict | None:
+    """'is it dropping?', 'which one is better', 'how did it do?': a question whose only subject is a pronoun, on a
+    conversation with nothing earlier for it to refer to, names no column and no value -- Silt asks which measure (and
+    what to compare) instead of guessing one."""
+    if df is None or memory.get("last_result") or memory.get("_last_ds") or len(message.split()) > 8:
+        return None
+    if not _PRONOUN_ONLY.search(message) or followup_cols(df, message):
+        return None
+    from app.analyst import calc
+    if calc.named_values(df, message):
+        return None
+    from app.analyst.semantics import measure_options
+    opts = measure_options(df)
+    if len(opts) < 2:
+        return None
+    return _reply("Which measure do you mean — and, if you're comparing, which groups or periods? Options: "
+                  + ", ".join(f"`{c}`" for c in opts[:6]) + ".", "tool", True, time.monotonic(),
+                  plan={"type": "clarify", "options": opts[:6], "reason": "vague subject"},
+                  notes=["The question's only subject is a pronoun and nothing earlier in the conversation says what "
+                         "it refers to; Silt asks instead of choosing a measure."])
 
 
 def _record_last_result(out: dict, message: str, df, memory: dict, sc: dict | None) -> None:
@@ -410,6 +477,9 @@ def _followup_from_last(message: str, df, memory: dict, model_on: bool, started:
         if not prev:
             prev = [v for c, v in (lr.get("scope") or {}).get("entities", {}).items() for v in v if c == col]
         vals = list(dict.fromkeys(prev + add))
+        if len(add) >= 2 and not re.search(r"\b(?:also|too|as well|add|adding|include|including|plus|with them)\b",
+                                           message, re.I):
+            vals = add          # "now compare Mumbai and Pune": a new pair in place of the old one, not all four
         if len(vals) < 2:
             if col == base.group and isinstance(lr.get("values"), dict):
                 others = [k for k in lr["values"] if str(k).lower() not in {str(v).lower() for v in add}]
@@ -588,6 +658,106 @@ def _chart_from_last_result(message, df, memory, kind, model_on, started) -> dic
                           "result": {"values": lr["values"], "from_turn": lr.get("turn")}}])
 
 
+
+def _remember_deliverables(message: str, df, memory: dict, out: dict) -> None:
+    """What this turn asked for, as deliverables: a later "same for X" / "variance as well" / "what if the target
+    was N" / "plot those" edits exactly this, with one explicit change."""
+    if df is None or _dead_end(out):
+        return
+    try:
+        from app.analyst import deliverables as _d
+        if out.get("plan_source") == "compound" and out.get("deliverables"):
+            items = [{k: v for k, v in d.items() if k in _d.Deliverable.__dataclass_fields__} for d in out["deliverables"]]
+            root = (memory.get("_last_ds") or {}).get("question") if (out.get("plan") or {}).get("followup") else None
+            memory["_last_ds"] = {"route": "compound", "question": root or message, "items": items}   # the original ask
+            return
+        ds = [d for d in _d.extract(message, df) if d.kind not in ("unparsed",)]
+        if ds:
+            memory["_last_ds"] = {"route": out.get("plan_source"), "question": message, "items": _d.to_items(ds)}
+    except Exception:  # noqa: BLE001 - remembering is best effort
+        logger.exception("could not record the turn's deliverables")
+
+
+def _compound_followup(message: str, df, memory: dict, model_on: bool, started: float, filename=None) -> dict | None:
+    last = memory.get("_last_ds")
+    if df is None or not last or len(message.split()) > 16:
+        return None
+    from app.analyst import compound as _compound
+    from app.analyst import deliverables as _d
+    try:
+        edited = _d.followup_edit(message, _d.from_items(last["items"]), df)
+    except Exception:  # noqa: BLE001
+        logger.exception("follow-up edit failed")
+        return None
+    if not edited:
+        return None
+    ds, change = edited
+    res = _compound.answer(message, ds, df, filename)
+    note = f"_Follow-up to *{last['question']}* — {change}._\n\n"
+    out = _reply(note + res["answer"], "compound", model_on, started,
+                 plan={"type": "compound", "followup": True, "deliverables": [d["label"] for d in res["deliverables"]]},
+                 calls=res["calls"], charts=res["charts"], verification=res["verification"],
+                 notes=[f"Follow-up: {change}."])
+    out["deliverables"] = res["deliverables"]
+    out["decomposition"] = {"source": "followup_edit", "items": len(ds)}
+    if res["incomplete"]:
+        out["incomplete"] = res["incomplete"]
+    return out
+
+
+def _model_followup(message: str, df, memory: dict, model_on: bool, started: float, filename=None) -> dict | None:
+    """Last resort for a follow-up nothing deterministic could read: the model decomposes it with the previous
+    request as context; every field is grounded before use."""
+    if df is None or not model_on or not memory.get("_prev_said"):
+        return None
+    from app.analyst import compound as _compound
+    from app.analyst import decomposer as _decomposer
+    if not _decomposer.enabled():
+        return None
+    trace: dict = {}
+    ds = _decomposer.decompose(message, df, previous=memory["_prev_said"], trace=trace)
+    if not ds or any(d.kind in ("unparsed", "clarify") for d in ds):
+        return None
+    res = _compound.answer(message, ds, df, filename)
+    out = _reply(f"_Follow-up to *{memory['_prev_said']}*, read with the previous request as context._\n\n" + res["answer"],
+                 "compound", model_on, started,
+                 plan={"type": "compound", "followup": True, "deliverables": [d["label"] for d in res["deliverables"]]},
+                 calls=res["calls"], charts=res["charts"], verification=res["verification"],
+                 notes=["Follow-up read by the model with the previous request; every field grounded in the data."])
+    out["deliverables"] = res["deliverables"]
+    out["decomposition"] = {"source": trace.get("source"), "items": len(ds), "followup": True}
+    if res["incomplete"]:
+        out["incomplete"] = res["incomplete"]
+    return out
+
+def _comparison_question(message: str, df, memory: dict, model_on: bool, started: float) -> dict | None:
+    """"Compare patients across cities": a comparison across a column that names nothing to compare. Rather than a dead
+    end, the one question that decides it -- which measure, or the number of records -- asked with every option; the
+    reply ("use total bill") then completes the request."""
+    if df is None:
+        return None
+    # only a comparison: a ranking with no measure ("which region has the highest?") keeps its own "by which value?"
+    if not re.search(r"\b(compar\w*|versus|vs\.?|contrast|differ\w*)\b", message, re.I):
+        return None
+    from app.analyst import deliverables as _d
+    try:
+        ds = _d.extract(message, df)
+    except Exception:  # noqa: BLE001 - best effort; the dead end stands
+        return None
+    if len(ds) != 1 or ds[0].kind != "clarify" or not ds[0].group_by:
+        return None
+    from app.analyst import semantics as _s
+    col = ds[0].group_by
+    opts = _s.measure_options(df, limit=12)
+    q = (f"Compare what across **{col}**? The question names no measure. Options: the number of records per {col}, or "
+         + ", ".join(f"`{c}`" for c in opts) + f" (an average per {col} unless you say total). I haven't picked one for you.")
+    out = _reply(q, "rules", model_on, started, plan={"type": "clarify", "options": ["number of records"] + opts,
+                                                       "group_by": col},
+                 notes=["The comparison names no measure; Silt asks rather than choosing one."])
+    memory["_pending_compare"] = {"question": message, "group_by": col}
+    return out
+
+
 def _dead_end(out: dict) -> bool:
     """An answer that computed nothing and is no deliberate clarification or refusal: a placeholder reply."""
     if any(c.get("status") == "ok" for c in out.get("calls", [])):
@@ -658,6 +828,7 @@ def _clause_answers(message, parts, df, memory, model_on, started) -> dict | Non
     from app.analyst import intent
     from app.analyst import semantics as _sem
     blocks, calls, checks, charts, missing, status = [], [], [], [], [], []
+    checklist_lines: list[str] = []
     for i, part in enumerate(parts, 1):
         rp = None
         try:
@@ -673,7 +844,14 @@ def _clause_answers(message, parts, df, memory, model_on, started) -> dict | Non
             status.append((i, st))
             tag = "✓ answered — recomputed independently with pandas" if st == "verified" else \
                 "answered — not independently verified"
-            blocks.append(f"**{i}. {part[:1].upper() + part[1:]}?** _({tag})_\n\n{sub['answer']}")
+            body, _, own_list = sub["answer"].partition("\n\n**What you asked, and where it is answered**\n")
+            if own_list:
+                # one checklist for the whole question (below), not one per part
+                lines_ = [ln for ln in own_list.split("\n") if ln.startswith("- ")]
+                checklist_lines.extend(f"- part {i}: " + ln[2:] for ln in lines_)
+                rest = "\n".join(ln for ln in own_list.split("\n") if ln.strip() and not ln.startswith("- "))
+                body = body + ("\n\n" + rest if rest else "")
+            blocks.append(f"**{i}. {part[:1].upper() + part[1:]}?** _({tag})_\n\n{body}")
             calls += sub["calls"]
             checks += own
             charts += sub.get("charts") or []
@@ -705,6 +883,8 @@ def _clause_answers(message, parts, df, memory, model_on, started) -> dict | Non
         status.append((i, "needs your answer"))
     if not calls:
         return None
+    if checklist_lines:
+        blocks.append("**What you asked, and where it is answered**\n" + "\n".join(checklist_lines))
     out = _reply("\n\n".join(blocks), "rule_program", model_on, started, calls=calls, charts=charts,
                  verification=checks, plan={"type": "program", "objective": "rule_planned", "parts": len(parts)},
                  notes=[f"Answered clause by clause ({len(parts)} parts); "
@@ -851,6 +1031,18 @@ def _verify_answer(out, message, df, memory, model_on, started) -> dict:
     """Every answer that computed something passes app/analyst/verify.py, whichever path produced it. A figure that
     fails is withheld: Silt's own program for the request answers instead if it verifies, otherwise nothing is shown."""
     from app.analyst import verify
+    if out.get("plan_source") == "compound":
+        # each deliverable was validated and recomputed on its own scope by app/analyst/compound.py; the single-
+        # question verifier would read the whole message as one calculation
+        items = out.get("deliverables") or []
+        ok = [d for d in items if d.get("status") == "done" and d.get("validation") == "recomputed independently"]
+        out["verify_status"] = "verified" if items and len(ok) == len(items) else (
+            "partially verified" if ok else "not independently verified")
+        out["answer"] += ("\n\n_Verification: " + (f"✓ each of the {len(items)} items was computed by Silt's tools and "
+                          "recomputed independently" if out["verify_status"] == "verified" else
+                          f"{len(ok)} of {len(items)} items computed and recomputed independently; the others are marked "
+                          "above") + "._")
+        return out
     opts = (out.get("plan") or {}).get("options") or []
     if (out.get("plan") or {}).get("type") == "clarify" and len(opts) == 1 and df is not None:
         # "Which numeric column do you mean? Options: count": one option is no choice. Silt's own program for the
@@ -926,7 +1118,8 @@ def _label(out, v, message, df, memory) -> dict:
     if vn:
         out["answer"] += "\n\n" + vn
     if v["status"] == "verified":
-        line = _VERIFIED_LINE["verified"]
+        # a check that says what it recomputed (a scenario's totals) is quoted, not the generic headline-figure line
+        line = next((c["line"] for c in v["checks"] if c.get("line")), _VERIFIED_LINE["verified"])
     else:
         why = next((re.sub(r"\)$", "", c["detail"].split("(", 1)[-1]) for c in (out.get("verification") or []) + v["checks"]
                     if "not independently verified" in str(c.get("detail"))), "no independent check covers it")
@@ -1002,6 +1195,63 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
         if followed is not None:
             return _reply(followed["answer"], "tool", model_on, started, plan=followed["plan"], calls=followed["calls"],
                           notes=followed["notes"], details=followed.get("details", ""))
+    # A compound request (several deliverables: summary + statistics + target + forecast + chart ...) is answered as
+    # one task by app/analyst/compound.py BEFORE any single-intent handler can claim the whole message: each
+    # deliverable keeps its own scope, runs on its own (a failure never erases the others) and is checked off.
+    if df is not None:
+        from app.analyst import compound as _compound
+        from app.analyst import decomposer as _decomposer
+        from app.analyst import deliverables as _deliverables
+        try:
+            _ds = _deliverables.extract(message, df)
+        except Exception:  # noqa: BLE001 - the reader is best effort; the existing paths still answer
+            logger.exception("deliverable extraction failed")
+            _ds = []
+        _source, _trace = "rules", {}
+        _followup = _deliverables.follow_up(memory.get("_said") or message, memory)
+        if not memory.get("_compound_legacy") and memory.get("_last_ds") and \
+                ((memory["_last_ds"].get("route") == "compound") or
+                 (_followup and _deliverables.FU_OTHERS.search(message) and len(message.split()) <= 8)):
+            fu = _compound_followup(message, df, memory, model_on, started, filename)
+            if fu is not None:
+                return fu
+        if model_on and not memory.get("_compound_legacy") and _decomposer.enabled() and \
+                _decomposer.worth_asking(message, _ds, _followup):
+            # the model reads the whole request (and, for a follow-up, the previous one); every field it returns is
+            # grounded in the data before use, and the rule reader stands in when it fails
+            _m = _decomposer.decompose(message, df, trace=_trace)
+            if _m:
+                _ds, _source = _m, _trace.get("source", "model")
+        memory["_decomposition"] = {"source": _source, "items": len(_ds),
+                                    "problems": [a.get("problems") for a in _trace.get("attempts", [])]}
+        if _ds and _deliverables.is_compound(_ds) and not memory.get("_compound_legacy") and \
+                not _deliverables.hypothetical(message) and not _deliverables.hypothetical(memory.get("_said") or "") \
+                and not _followup:
+            if _deliverables.legacy_first(_ds, message):
+                # statistics / rankings only: Silt's existing multi-part paths answer first; their answer stands only
+                # if it states every requested value (checked independently below), otherwise the compound answer
+                memory["_compound_legacy"] = True
+                try:
+                    legacy = _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
+                finally:
+                    memory.pop("_compound_legacy", None)
+                ok, missing = _compound.covers(legacy, _ds if _source != "rules" else _deliverables.extract(message, df), df)
+                if ok:
+                    return legacy
+                logger.info("compound: the %s answer missed %s; answered as a compound request",
+                            legacy.get("plan_source"), missing)
+            res = _compound.answer(message, _ds, df, filename)
+            out = _reply(res["answer"], "compound", model_on, started,
+                         plan={"type": "compound", "deliverables": [d["label"] for d in res["deliverables"]]},
+                         calls=res["calls"], charts=res["charts"], verification=res["verification"],
+                         notes=[f"Answered as one request with {len(_ds)} requested items, each computed on its own "
+                                "scope and checked off" + (f"; not complete: {', '.join(res['incomplete'])}"
+                                                           if res["incomplete"] else "; every item was answered") + "."])
+            out["deliverables"] = res["deliverables"]
+            out["decomposition"] = memory.get("_decomposition")
+            if res["incomplete"]:
+                out["incomplete"] = res["incomplete"]
+            return out
     # "Explain the profit difference", "does profit equal revenue minus cost?": the stored profit reconciled with
     # revenue - cost record by record (app/analyst/reconcile.py), before it is read as a question about the last answer
     # "how many records, what columns, how many missing values": a description of the table itself
@@ -1040,6 +1290,18 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
                       calls=calls,
                       notes=[f"Computed record by record with pandas: {rec['profit']} against {rec['revenue']} − "
                              f"{rec['cost']} over {rec['records']:,} records."])
+    # "Show the monthly patient visit trend", "how many patients visited each month": records counted per calendar
+    # period (router.record_count_trend) -- before a value-frequency table of the id, or one all-time total, can
+    # answer a question about time. Its scope (a named city, a date window) is applied to the records first.
+    counted_trend = router.record_count_trend(message, df) if df is not None else None
+    if counted_trend is not None:
+        csc = scoping.establish(message, df, memory)
+        if not csc.get("clarify"):
+            cdf = df[scoping.mask(df, csc)] if scoping.active(csc) else df
+            out = _ask_routed(message, cdf, memory, counted_trend, model_on, filename, started)
+            if scoping.active(csc):
+                out["answer"] = f"**Scope:** {scoping.describe(csc)} — {len(cdf):,} of {len(df):,} records.\n\n" + out["answer"]
+            return out
     # 1. conversation about the previous answer, recommendations, "why is X doing badly?"
     if not memory.get("investigation") and finding_ref(message, 0) is not None and re.search(
             r"\b(finding|findings|found|point|item|issue|insight|observation)\b", message, re.I):
@@ -1119,6 +1381,9 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
                       + ", ".join(f"`{c}`" for c in df.columns[:8]) + f"). It has nothing called **{sw.group(1)}**. To analyse "
                       f"{sw.group(1)}, choose that file in the **Dataset** selector — each dataset keeps its own conversation.",
                       "tool", model_on, started, plan={"type": "clarify", "switch_dataset": sw.group(1)})
+    vague = _vague_subject(message, df, memory)
+    if vague is not None:
+        return vague
     out = _ask_investigation(message, df, memory, model_on, started, filename)
     if out is not None:
         return out
@@ -1183,6 +1448,24 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
                       charts=obj["charts"], notes=obj["notes"])
     # Multi-step objectives (target feasibility, absence scenarios, entity vs the rest, changing an assumption,
     # comparing scenarios) run as validated analysis programs (app/analyst/program.py, objectives.py).
+    # A target or required pace on data recorded as weekly / monthly / quarterly / yearly totals: compared with those
+    # period totals (and a tested forecast for "will ..."), never projected from a daily pace (objectives.py assumes
+    # event records within a period).
+    if df is not None:
+        from app.analyst import compound as _compound
+        from app.analyst import deliverables as _deliverables
+        _ds = _deliverables.extract(message, df)
+        if any(d.kind in ("target_check", "pace") for d in _ds) and _compound.period_totals(df, _ds):
+            res = _compound.answer(message, _ds, df, filename)
+            out = _reply(res["answer"], "compound", model_on, started,
+                         plan={"type": "compound", "deliverables": [d["label"] for d in res["deliverables"]]},
+                         calls=res["calls"], charts=res["charts"], verification=res["verification"],
+                         notes=["The records are period totals (one per person per period), so the target was compared "
+                                "with those totals and, for a question about the future, with a tested forecast."])
+            out["deliverables"] = res["deliverables"]
+            if res["incomplete"]:
+                out["incomplete"] = res["incomplete"]
+            return out
     try:
         obj = objectives.handle(message, df, memory, sc)
     except Exception as e:  # noqa: BLE001 - a program failure is reported, never hidden behind another answer
@@ -1229,6 +1512,12 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
             # scope, which carries the dates -- and the verifier checks the dates were applied
             out = _ask_metric(message, df, memory, model_on, started, sc)
             if out is not None and any(c.get("status") == "ok" for c in out.get("calls", [])):
+                return out
+        if lost and scoping.active(sc) and sc.get("where"):
+            # "which companies are older than 30 and rated above 4": listing the records that meet the conditions
+            # applies them exactly (the scope's own mask), so it is an answer, not an unrestricted figure
+            out = _ask_lookup(message, df, model_on, started, sc=sc)
+            if out is not None and any(c.get("tool") == "filter_records" for c in out.get("calls", [])):
                 return out
         if lost:
             # the request is limited (a relative period, "only escalated") and no program could apply it: an answer
@@ -1278,6 +1567,12 @@ def _dispatch_turn(message, df, memory, model_on, filename, started, chart_kind)
     if out is not None:
         return out
     out = _ask_compare_values(message, dfs, model_on, started)
+    if out is not None:
+        return out
+    out = _ask_value_distribution(message, df, model_on, started)
+    if out is not None:
+        return out
+    out = _ask_lookup(message, df, model_on, started, sc=sc)
     if out is not None:
         return out
     out = _ask_compare_columns(message, dfs, model_on, started)
@@ -1576,9 +1871,15 @@ def _dataset_reply(message, df, memory, model_on, started, previous) -> dict:
     from app.analyst.data import find_column
     words = [w for w in re.findall(r"[a-z]+", message.lower()) if len(w) > 3 and w not in _STOPWORDS
              and w not in _ANALYSIS_WORDS]
+    from app.analyst import intent
+    # a word is known when it is part of a column's name (plurals too: "companies" for company_type) or of a value the
+    # question names -- including values of long text columns ("Accenture" among 4,000 company names)
+    named = named_values(df, message) + intent.names_in_long_columns(message, df, [])[0]
     known = {t for c in df.columns for t in re.split(r"[^a-z0-9]+", str(c).lower())} | {
-        w for _, v in named_values(df, message) for w in re.findall(r"[a-z]+", v.lower())}
-    unknown = [w for w in dict.fromkeys(words) if w not in known and w.rstrip("s") not in known and not find_column(df, w)]
+        w for _, v in named for w in re.findall(r"[a-z]+", v.lower())}
+    known_lemmas = {intent.lemma(t) for t in known if t}
+    unknown = [w for w in dict.fromkeys(words) if w not in known and w.rstrip("s") not in known
+               and re.sub(r"ies$", "y", w) not in known and intent.lemma(w) not in known_lemmas and not find_column(df, w)]
     parts = [f"I couldn't turn **“{message.strip()}”** into an analysis of this dataset."]
     sw = _SWITCH.search(message)
     refers = bool(_REFER.search(message)) and bool(memory.get("last_calc") or memory.get("last_answer"))
@@ -1737,7 +2038,9 @@ def _finish(out: dict, message: str, df, memory: dict, chart_kind: str | None, s
         out.setdefault("notes", []).insert(0, "Filters not applied: " + "; ".join(sc["dropped"]) + ".")
     if out.get("plan_source") not in ("conversation", "conversation_rules", "input_check"):
         checks = list(out.get("verification") or [])
-        if scoping.active(sc) and out.get("plan_source") != "model_program":
+        if scoping.active(sc) and out.get("plan_source") not in ("model_program", "compound"):
+            # (a compound answer scopes each deliverable to its own clause and checks it there; a person named in one
+            # clause is not the scope of the others, so the message-wide scope check does not apply to it)
             used = _records_used(out)
             n_scope = int(scoping.mask(df, sc).sum()) if df is not None else None
             ok = answered and (used is None or 0 < used <= (n_scope if n_scope is not None else used))
@@ -2301,6 +2604,13 @@ def followup_cols(df, message):
         if w and " " not in w and len(w) >= 5:
             # one-word columns also in their -ed form: "rated" for rating, "reviewed" for review
             forms += [re.sub(r"ing$", "ed", w), w + "ed", w + "d"]
+        # the name exactly as written ("by depotCode", "per weekOf"), not only split into words
+        forms.append(re.sub(r"[^a-z0-9]+", " ", str(c).lower()).strip())
+        # a code column of a few repeated values names its entity: "by depot" for depotCode, "district" for DistrictCd
+        parts = w.split()
+        if len(parts) >= 2 and parts[-1] in ("code", "cd", "id") and df[c].dtype == object \
+                and 1 < df[c].nunique() <= 200 and df[c].nunique() < len(df):
+            forms.append(" ".join(parts[:-1]))
         if w and any(re.search(rf" {re.escape(f)}s? ", low) for f in dict.fromkeys(forms)):
             out.append(c)
     return out
@@ -2356,7 +2666,8 @@ def _ask_compare_values(message, df, model_on, started) -> dict | None:
     from app.analyst.data import find_column, kind_of
     if not re.search(r"\b(compare|comparison|versus|vs\.?|difference between|differ)\b", message, re.I):
         return None
-    hits = calc.named_values(df, message)
+    from app.analyst import intent
+    hits = list(dict.fromkeys(calc.named_values(df, message) + intent.names_in_long_columns(message, df, [])[0]))
     by_col: dict[str, list[str]] = {}
     for c, v in hits:
         by_col.setdefault(c, []).append(v)
@@ -2364,18 +2675,349 @@ def _ask_compare_values(message, df, model_on, started) -> dict | None:
     if len(pick) != 1:
         return None
     col, vals = pick[0]
+    low = message.lower()
+    vals = sorted(vals, key=lambda v: low.find(v.lower()) if v.lower() in low else len(low))   # in the order asked
     nums = [c for c in find_column(df, message) if kind_of(df[c]) == "numeric" and c != col]
     if not nums:
         return None
     sub = df[df[col].astype(str).isin(vals)]
-    try:
-        r = tools.run({"tool": "compare_groups", "args": {"outcome": nums[0], "group": col}}, sub, {})
-    except Exception:  # noqa: BLE001
+    if sub[col].astype(str).value_counts().reindex(vals).eq(1).all():
+        return _compare_records(col, vals, nums, sub, model_on, started)
+    texts, charts, calls = [], [], []
+    for m in nums:                                   # every measure the question names, each compared on its own
+        try:
+            r = tools.run({"tool": "compare_groups", "args": {"outcome": m, "group": col}}, sub, {})
+        except Exception:  # noqa: BLE001
+            return None                              # one measure cannot be compared: leave the question to the others
+        texts.append(explain.render("compare_groups", r))
+        charts += present.charts("compare_groups", r)
+        calls.append({"tool": "compare_groups", "status": "ok", "args": {"outcome": m, "group": col}, "result": _jsonable(r)})
+    return _reply("\n\n".join(texts), "tool", model_on, started, charts=charts, calls=calls,
+                  notes=[f"Compared only the {col.replace('_', ' ')} values you named: " + ", ".join(vals)
+                         + f"; on {', '.join(nums)}."])
+
+
+def _compare_records(col, vals, nums, sub, model_on, started) -> dict:
+    """Each named value is one record ("Compare TCS and Accenture" on a table of companies): a group comparison has
+    nothing to test, so the named measures are set side by side exactly as recorded, with the difference."""
+    rows = {v: sub[sub[col].astype(str) == v].iloc[0] for v in vals}
+    fmt = lambda x: "—" if pd.isna(x) else f"{x:,.2f}".rstrip("0").rstrip(".")
+    head = "| " + col.replace("_", " ") + " | " + " | ".join(n.replace("_", " ") for n in nums) + " |"
+    lines = [head, "|---|" + "---:|" * len(nums)]
+    lines += ["| **" + v + "** | " + " | ".join(fmt(rows[v][n]) for n in nums) + " |" for v in vals]
+    summary = []
+    for n in nums:
+        got = {v: rows[v][n] for v in vals if pd.notna(rows[v][n])}
+        if len(got) < 2:
+            summary.append(f"- **{n.replace('_', ' ')}**: not recorded for " + ", ".join(v for v in vals if v not in got) + ".")
+            continue
+        hi, lo = max(got, key=got.get), min(got, key=got.get)
+        summary.append(f"- **{n.replace('_', ' ')}**: " + (f"equal ({fmt(got[hi])})." if got[hi] == got[lo] else
+                       f"**{hi}** is higher ({fmt(got[hi])} vs {fmt(got[lo])} for {lo}, a difference of {fmt(got[hi] - got[lo])})."))
+    answer = (f"**{' vs '.join(vals)}** — each is one record in this data, so their values are compared directly:\n\n"
+              + "\n".join(lines) + "\n\n" + "\n".join(summary))
+    result = {"column": col, "values": vals, "measures": nums,
+              "records": {v: {n: (None if pd.isna(rows[v][n]) else float(rows[v][n])) for n in nums} for v in vals}}
+    charts = [c for n in nums for c in present._bar(f"{n.replace('_', ' ')}: {' vs '.join(vals)}", col, n,  # noqa: SLF001
+                                                       [{col: v, n: result["records"][v][n]} for v in vals
+                                                        if result["records"][v][n] is not None])]
+    return _reply(answer, "tool", model_on, started, charts=charts,
+                  calls=[{"tool": "compare_records", "status": "ok", "result": result}],
+                  notes=[f"Compared the {col.replace('_', ' ')} values you named, one record each: " + ", ".join(vals) + "."])
+
+
+_DISTRIBUTION = re.compile(r"\b(distribution|breakdown|break-down|split|composition|mix|proportions?)\b", re.I)
+
+
+def _ask_value_distribution(message, df, model_on, started) -> dict | None:
+    """'Show the distribution of public and private companies': the question names two or more values of one category
+    column (company_type: Public, Private) and no measure, so it asks how the records are spread over that column --
+    a group-by count. The named values are shown with the rest of the column, so the counts add up to every record."""
+    from app.analyst.data import find_column, kind_of
+    if not _DISTRIBUTION.search(message):
         return None
-    return _reply(explain.render("compare_groups", r), "tool", model_on, started,
-                  charts=present.charts("compare_groups", r),
-                  calls=[{"tool": "compare_groups", "status": "ok", "result": _jsonable(r)}],
-                  notes=[f"Compared only the {col.replace('_', ' ')} values you named: " + ", ".join(vals) + "."])
+    by_col: dict[str, list[str]] = {}
+    for c, v in calc.named_values(df, message):
+        by_col.setdefault(c, []).append(v)
+    pick = [(c, v) for c, v in by_col.items() if len(v) >= 2 and kind_of(df[c]) == "categorical"]
+    if len(pick) != 1 or any(kind_of(df[c]) == "numeric" for c in find_column(df, message)):
+        return None
+    col, vals = pick[0]
+    counts = df[col].astype("string").value_counts(dropna=True)
+    n, named_total = len(df), int(counts.reindex(vals).fillna(0).sum())
+    other = counts.drop(labels=[v for v in vals if v in counts.index])
+    missing = int(df[col].isna().sum())
+    label = col.replace("_", " ")
+    pc = lambda k, d: f"{100 * k / d:.1f}%" if d else "—"
+    lines = [f"| {label} | records | share of all {n:,} records | share of {' + '.join(vals)} |", "|---|---:|---:|---:|"]
+    lines += [f"| **{v}** | {int(counts.get(v, 0)):,} | {pc(int(counts.get(v, 0)), n)} | {pc(int(counts.get(v, 0)), named_total)} |"
+              for v in vals]
+    if len(other):
+        lines.append(f"| other {label} values ({len(other)}) | {int(other.sum()):,} | {pc(int(other.sum()), n)} | — |")
+    if missing:
+        lines.append(f"| no {label} recorded | {missing:,} | {pc(missing, n)} | — |")
+    top = max(vals, key=lambda v: int(counts.get(v, 0)))
+    answer = (f"**Distribution of {label}: {', '.join(vals)}** — records counted by `{col}`.\n\n" + "\n".join(lines)
+              + f"\n\n**{top}** is the larger group: {int(counts.get(top, 0)):,} of the {named_total:,} records that are "
+              + " or ".join(vals) + f" ({pc(int(counts.get(top, 0)), named_total)}).")
+    result = {"column": col, "counts": {v: int(counts.get(v, 0)) for v in vals},
+              "other": int(other.sum()), "other_values": len(other), "missing": missing, "records": n}
+    return _reply(answer, "tool", model_on, started,
+                  charts=present._bar(f"Records by {label}", col, "records",  # noqa: SLF001
+                                      [{col: v, "records": int(counts.get(v, 0))} for v in vals]),
+                  calls=[{"tool": "count_by", "status": "ok", "args": {"group": col, "values": vals}, "result": result}],
+                  notes=[f"Grouped by {col} and counted the records in each value; the values you named are "
+                         + ", ".join(vals) + "."])
+
+
+# ------------------------------------------------- plain look-ups: values of a column, one record, extremes, range --
+_LOOKUP_STOP = {"no", "of", "the", "num", "number", "nr", "id"}
+_LIST_Q = re.compile(r"\b(different|distinct|unique|types? of|kinds? of|categories of|list|values of|what are the|"
+                     r"which are the|show (?:me )?(?:all )?the|all the)\b", re.I)
+_MODE_Q = re.compile(r"\b(?:most|least) (common|frequent|popular|usual)\b", re.I)
+_COUNT_BY_Q = re.compile(r"\b(count|number of|how many)\b.*\b(by|per|for each|in each)\b", re.I)
+_DETAIL_Q = re.compile(r"\b(details?|info(?:rmation)?|profile|record|everything|tell me about|show)\b", re.I)
+_AGG_Q = re.compile(r"\b(average|mean|median|total|sum|count|how many|number of|compare|versus|vs|trend|forecast|"
+                    r"predict|correlat\w*|distribution|highest|lowest|top|bottom)\b", re.I)
+_RANGE_Q = re.compile(r"\b(range of|min(?:imum)? and max(?:imum)?|lowest and highest|smallest and largest|spread of)\b", re.I)
+# adjectives that name a direction on a column whose name has the word: "oldest company" -> highest *age*
+_ADJ = {"oldest": ("age", False), "youngest": ("age", True), "newest": ("age", True),
+        "cheapest": ("price", True), "priciest": ("price", False), "costliest": ("cost", False),
+        "longest": ("length", False), "shortest": ("length", True), "heaviest": ("weight", False),
+        "lightest": ("weight", True), "tallest": ("height", False)}
+
+
+_COMPARATIVE = {"older": ("age", "above"), "younger": ("age", "below"), "newer": ("age", "below"),
+                "cheaper": ("price", "below"), "pricier": ("price", "above"), "costlier": ("cost", "above"),
+                "longer": ("length", "above"), "shorter": ("length", "below"), "heavier": ("weight", "above"),
+                "lighter": ("weight", "below"), "taller": ("height", "above")}
+
+
+def _comparatives(message: str, df) -> str:
+    """'older than 30 years' says a threshold on the column whose name holds the adjective's word (Company_Age,
+    patient_age): written as that threshold ("Company_Age above 30 years") so every reader applies it. Left as it is
+    when no column -- or more than one -- has the word: then the threshold is not guessed."""
+    from app.analyst.data import kind_of
+
+    def sub(m):
+        word, cmp_ = _COMPARATIVE[m.group(1).lower()]
+        cols = [c for c in df.columns if kind_of(df[c]) == "numeric" and word in _col_words(c)]
+        return f"{cols[0]} {cmp_} " if len(cols) == 1 else m.group(0)
+    return re.sub(rf"\b({'|'.join(_COMPARATIVE)})\s+than\s+", sub, message, flags=re.I)
+
+
+_MONEY_TOKENS = {"charge", "cost", "bill", "price", "amount", "fee", "payment", "revenue", "spend", "expense", "salary",
+                 "sale", "income", "pay", "fare", "premium", "wage"}
+# verb forms only ("department charges the most", "which store spent more"): "cost per lead" / "charge amount" are nouns
+_MONEY_VERB = re.compile(r"\b(charges|charged|costs|spends|spent|pays|paid|bills|billed|earns|earned|makes|made)\s+"
+                         r"(?:the\s+|their\s+|its\s+)?(most|more|least|less|highest|lowest|patients|customers|clients)\b", re.I)
+
+
+def _money_verb_gate(message, df, model_on, started) -> dict | None:
+    """'Which department charges the most?' says money without naming which money column: with a room charge, a
+    medication cost and a patient bill, picking the one whose name shares the verb (room_charge) would answer a
+    different question. When the data has two or more money columns and the question names none of them in full,
+    Silt asks which one to use."""
+    from app.analyst.data import kind_of
+    if df is None or not _MONEY_VERB.search(message):
+        return None
+    money = [c for c in df.columns if kind_of(df[c]) == "numeric" and _col_words(c) & _MONEY_TOKENS]
+    if len(money) < 2:
+        return None
+    low = message.lower()
+    if any(re.search(rf"(?<![a-z0-9]){re.escape(f)}(?![a-z0-9])", low)
+           for c in money for f in {str(c).lower(), str(c).lower().replace("_", " ")}):
+        return None                                   # a money column is named in full: no ambiguity
+    vm = _MONEY_VERB.search(message)
+    verb = vm.group(1)
+    example = (message[:vm.start()] + f"has the highest average {money[0]}"
+               + re.sub(r"^\s*(?:on average|on)\b", "", message[vm.end():])).strip()
+    return _reply(f"“{verb}” could mean any of these money columns: " + ", ".join(f"`{c}`" for c in money)
+                  + f". Which one should I use? For example: *{example}*",
+                  "tool", model_on, started, plan={"type": "clarify", "options": money},
+                  notes=["The question names money by a verb, not a column, and the data holds several money columns; "
+                         "Silt asks rather than choosing one."])
+
+
+def _col_words(c) -> set:
+    from app.analyst.deliverables import _stem
+    raw = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(c))
+    return {_stem(t) for t in re.split(r"[^A-Za-z0-9]+", raw.lower()) if t and t not in _LOOKUP_STOP}
+
+
+def _cols_named(message: str, df) -> list:
+    """Columns the message names by their words, in any order or plural ("types of companies" -> company_type,
+    "headquarters" -> Head_Quarters, "No_of_Employee" -> No_of_Employee); most words matched first."""
+    from app.analyst.deliverables import _stem
+    words = {_stem(w) for w in re.findall(r"[a-z0-9]+", message.lower())}
+    hits = []
+    for c in df.columns:
+        toks = _col_words(c)
+        compact = _stem(re.sub(r"[^a-z0-9]+", "", str(c).lower()))
+        if (toks and toks <= words) or (len(compact) > 4 and compact in words):
+            hits.append((-len(toks), str(c)))
+    return [c for _, c in sorted(hits)]
+
+
+def _label_col(df):
+    """The column that names each record (company / product / patient name): the text column with the most values."""
+    from app.analyst.data import kind_of
+    texts = [c for c in df.columns if kind_of(df[c]) == "categorical"]
+    named = [c for c in texts if "name" in _col_words(c)]
+    return max(named or texts, key=lambda c: df[c].nunique()) if texts else None
+
+
+def _value_table(df, col, limit=25) -> tuple[str, dict]:
+    vc = df[col].astype("string").value_counts(dropna=True)
+    miss = int(df[col].isna().sum())
+    rows = [f"| {html_cell(v)} | {int(k):,} | {100 * k / len(df):.1f}% |" for v, k in vc.head(limit).items()]
+    text = (f"| {col} | records | share |\n|---|---:|---:|\n" + "\n".join(rows)
+            + (f"\n\n…and **{len(vc) - limit:,}** more values (the {limit} most frequent are shown)." if len(vc) > limit else "")
+            + (f"\n\n{miss:,} record(s) have no {col}." if miss else ""))
+    return text, {"column": col, "distinct": int(len(vc)), "missing": miss,
+                  "top": {str(v): int(k) for v, k in vc.head(limit).items()}}
+
+
+def html_cell(v) -> str:
+    return str(v).replace("|", "\\|").replace("\n", " ")
+
+
+def _ask_lookup(message, df, model_on, started, sc=None) -> dict | None:
+    """Plain questions about what is IN the data, answered straight from the records: one record ("headquarters of
+    TCS", "details of Infosys"), the values of a column ("what are the different types of companies", "most common
+    company type", "count companies by company type"), an extreme named by an adjective ("oldest company") and a
+    range ("range of ratings"). Every figure is read or counted from the table; nothing is estimated."""
+    from app.analyst import intent
+    from app.analyst.data import kind_of
+    named_cols = _cols_named(message, df)
+    cats = [c for c in named_cols if kind_of(df[c]) == "categorical"]
+    nums = [c for c in named_cols if kind_of(df[c]) == "numeric"]
+    low = message.lower()
+
+    # 0. the table itself: its columns, its first / last rows
+    if re.search(r"\bcolumn names?\b|\b(?:list|what are|show|which are|name)(?: me)? (?:the |all )?(?:the )?(?:columns|fields|variables)\b|"
+                 r"\bwhat columns\b", low):
+        tbl = "| column | type | distinct values | missing |\n|---|---|---:|---:|\n" + "\n".join(
+            f"| {c} | {kind_of(df[c])} | {df[c].nunique():,} | {int(df[c].isna().sum()):,} |" for c in df.columns)
+        return _reply(f"This dataset has **{len(df.columns)} columns** and {len(df):,} records:\n\n" + tbl, "tool", model_on,
+                      started, calls=[{"tool": "schema", "status": "ok", "result": {"columns": [str(c) for c in df.columns]}}])
+    hm = re.search(r"\b(first|top|last|bottom)\s+(\d{1,3})\s+(rows|records|entries|lines)\b|\b(preview|sample rows|head of)\b", low)
+    if hm:
+        k = int(hm.group(2)) if hm.group(2) else 5
+        part = df.tail(k) if hm.group(1) in ("last", "bottom") else df.head(k)
+        cols = list(df.columns)
+        tbl = "| " + " | ".join(map(str, cols)) + " |\n|" + "---|" * len(cols) + "\n" + "\n".join(
+            "| " + " | ".join(html_cell("—" if pd.isna(r[c]) else r[c]) for c in cols) + " |" for _, r in part.iterrows())
+        which = "last" if hm.group(1) in ("last", "bottom") else "first"
+        return _reply(f"The {which} {len(part)} of {len(df):,} records, as stored:\n\n" + tbl, "tool", model_on, started,
+                      calls=[{"tool": "rows", "status": "ok", "args": {"which": which, "n": k}, "result": {"rows": int(len(part))}}])
+
+    # percentiles / quartiles of a named measure
+    pm = re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+percentile", low)
+    if (pm or re.search(r"\bquartiles?\b|\biqr\b|\binterquartile\b", low)) and nums:
+        m = nums[0]
+        v = df[m].dropna()
+        qs = [int(x) for x in pm] or [25, 50, 75]
+        vals = {q: float(np.percentile(v, q)) for q in qs}
+        lines = "\n".join(f"| {q}th percentile | {vals[q]:,.4g} |" for q in qs)
+        extra = (f"\n\nInterquartile range (75th − 25th): **{vals[75] - vals[25]:,.4g}**." if {25, 75} <= set(vals) else "")
+        return _reply(f"**{m}** over {len(v):,} records:\n\n| percentile | value |\n|---|---:|\n" + lines + extra,
+                      "tool", model_on, started,
+                      calls=[{"tool": "percentiles", "status": "ok", "args": {"column": m, "q": qs}, "result": {str(k): x for k, x in vals.items()}}])
+
+    # records meeting stated conditions ("which companies are older than 30 years and have a rating above 4?")
+    where = (sc or {}).get("where") or []
+    if where and re.match(r"\s*(which|list|show|find|get|what|give)\b", low) and not _AGG_Q.search(message):
+        keep = scoping.mask(df, sc)
+        hit = df[keep]
+        lc = _label_col(df)
+        cond_cols = list(dict.fromkeys(w["column"] for w in where if w.get("column") in df.columns))
+        cols = ([lc] if lc and lc not in cond_cols else []) + cond_cols
+        top = hit.sort_values(cond_cols[0], ascending=False) if cond_cols else hit
+        tbl = "| " + " | ".join(map(str, cols)) + " |\n|" + "---|" * len(cols) + "\n" + "\n".join(
+            "| " + " | ".join(html_cell("—" if pd.isna(r[c]) else (f"{r[c]:,.4g}" if isinstance(r[c], float) else r[c]))
+                              for c in cols) + " |" for _, r in top.head(25).iterrows())
+        cond = scoping.describe(sc)
+        head = f"**{len(hit):,}** of {len(df):,} records meet **{cond}**" + (
+            f"; the first 25 (by {cond_cols[0]}, highest first) are shown:" if len(hit) > 25 else ":")
+        return _reply(head + "\n\n" + (tbl if len(hit) else "_No record meets every condition._"), "tool", model_on, started,
+                      calls=[{"tool": "filter_records", "status": "ok", "args": {"where": [w.get("text") for w in where]},
+                              "result": {"matching": int(len(hit)), "records": int(len(df))}}])
+
+    # 1. one record named by its value in a long text column
+    ents = intent.names_in_long_columns(message, df, [])[0]
+    if len(ents) == 1 and not _AGG_Q.search(message) and (_DETAIL_Q.search(message) or named_cols):
+        ecol, val = ents[0]
+        rows = df[df[ecol].astype(str).str.strip() == val]
+        show = [c for c in named_cols if c != ecol] or [c for c in df.columns]
+        if len(rows):
+            cols = [ecol] + [c for c in show if c != ecol]
+            tbl = "| " + " | ".join(map(str, cols)) + " |\n|" + "---|" * len(cols) + "\n" + "\n".join(
+                "| " + " | ".join(html_cell("—" if pd.isna(r[c]) else r[c]) for c in cols) + " |" for _, r in rows.head(5).iterrows())
+            head = (f"**{val}** — {', '.join(f'`{c}`' for c in cols[1:])}:" if len(cols) <= 4 else f"**{val}** — its record:")
+            return _reply(head + "\n\n" + tbl + (f"\n\n{len(rows)} records are named {val}; the first 5 are shown." if len(rows) > 5 else ""),
+                          "tool", model_on, started,
+                          calls=[{"tool": "lookup", "status": "ok", "args": {"column": ecol, "value": val, "columns": cols[1:]},
+                                  "result": {"rows": int(len(rows))}}],
+                          notes=[f"Read from the record(s) where {ecol} = {val}."])
+
+    # 2. min / max / range of a named measure
+    if _RANGE_Q.search(message) and len(nums) >= 1:
+        m = nums[0]
+        v = df[m].dropna()
+        if len(v):
+            lc = _label_col(df)
+            lo_r, hi_r = df.loc[v.idxmin()], df.loc[v.idxmax()]
+            who = (lambda r: f" ({r[lc]})" if lc and lc != m and pd.notna(r[lc]) else "")
+            ans = (f"**{m}** ranges from **{v.min():,.4g}**{who(lo_r)} to **{v.max():,.4g}**{who(hi_r)} — a range of "
+                   f"**{v.max() - v.min():,.4g}** over {len(v):,} records (median {v.median():,.4g}).")
+            return _reply(ans, "tool", model_on, started,
+                          calls=[{"tool": "range", "status": "ok", "args": {"column": m},
+                                  "result": {"min": float(v.min()), "max": float(v.max()), "n": int(len(v))}}])
+
+    # 3. an extreme named by an adjective ("oldest company")
+    adj = next((a for a in _ADJ if re.search(rf"\b{a}\b", low)), None)
+    if adj:
+        word, asc = _ADJ[adj]
+        mcol = next((c for c in df.columns if kind_of(df[c]) == "numeric" and word in _col_words(c)), None)
+        lc = _label_col(df)
+        if mcol and lc:
+            top = df.dropna(subset=[mcol]).sort_values(mcol, ascending=asc).head(5)
+            best = top.iloc[0]
+            tbl = f"| {lc} | {mcol} |\n|---|---:|\n" + "\n".join(f"| {html_cell(r[lc])} | {r[mcol]:,.4g} |" for _, r in top.iterrows())
+            return _reply(f"The {adj} by **{mcol}** is **{best[lc]}** ({mcol} = {best[mcol]:,.4g}).\n\n" + tbl,
+                          "tool", model_on, started,
+                          calls=[{"tool": "extreme", "status": "ok", "args": {"column": mcol, "ascending": asc, "label": lc},
+                                  "result": {"value": str(best[lc]), mcol: float(best[mcol])}}],
+                          notes=[f"“{adj}” read as the {'lowest' if asc else 'highest'} {mcol}."])
+
+    # 4. the values of one category column: list, most common, count by
+    count_only = re.search(r"\b(how many|number of|count)\b", low) and not _COUNT_BY_Q.search(message)
+    ranking = re.search(r"\b(top|bottom|best|worst|highest|lowest|largest|smallest|biggest|rank\w*)\b", low)
+    pie = re.search(r"\b(pie|donut|doughnut)\b", low)
+    chart_of = re.search(r"\b(pie|donut|doughnut|bar)\b(?:\s+chart|\s+graph)?|\b(chart|graph|plot)\b", low)
+    if "column" in low and not chart_of:
+        return None                                  # "column names" is the schema (handled above), never a column's values
+    if len(cats) >= 1 and not nums and not count_only and not ranking and (_LIST_Q.search(message) or _MODE_Q.search(message)
+                                                             or _COUNT_BY_Q.search(message) or chart_of):
+        col = cats[0]
+        text, res = _value_table(df, col)
+        mode = _MODE_Q.search(message)
+        if mode and res["top"]:
+            least = "least" in mode.group(0).lower()
+            vc = df[col].astype("string").value_counts(dropna=True)
+            v, k = (vc.index[-1], vc.iloc[-1]) if least else (vc.index[0], vc.iloc[0])
+            head = (f"The {'least' if least else 'most'} common **{col}** is **{v}** — {int(k):,} of {len(df):,} records "
+                    f"({100 * k / len(df):.1f}%).\n\n")
+        else:
+            head = f"**{col}** has **{res['distinct']:,}** different values in {len(df):,} records:\n\n"
+        charts = present._bar(f"Records by {col}", col, "records",  # noqa: SLF001
+                              [{col: k, "records": v} for k, v in list(res["top"].items())[:15]])
+        if pie and charts:
+            charts[0]["type"] = "pie"
+        return _reply(head + text, "tool", model_on, started, charts=charts,
+                      calls=[{"tool": "value_counts", "status": "ok", "args": {"column": col}, "result": res}])
+    return None
 
 
 _WHICH_TOP = re.compile(r"\bwhich\s+([a-z]+)\s+(?:has|had|have|is|was|shows?|got|gets)\s+(?:the\s+)?(highest|lowest|"
@@ -2441,7 +3083,9 @@ def _per_record(last: dict, df: pd.DataFrame, sc: dict | None) -> dict | None:
         return None
     from app.analyst.data import kind_of
     dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
-    label = primary.replace("_", " ")
+    # each record has a value, not a median: the axis names what is plotted (total bill inr), not the summary of it
+    inner = m.group(1).strip()
+    label = (inner if re.fullmatch(r"[A-Za-z_]\w*", inner) else primary).replace("_", " ")
     rows = []
     from app.analyst.data import file_lines
     line_of = file_lines(df)
@@ -2569,7 +3213,8 @@ def _ask_forecast(message, df, memory, model_on, started, sc=None) -> dict | Non
         column = t["column"]
     try:
         f = followup.forecast(df, memory, column, sc, derived=derived, label=t.get("phrase") if derived else None,
-                              period=followup.requested_freq(message), target_date=followup.requested_date(message))
+                              period=followup.requested_freq(message), target_date=followup.requested_date(message),
+                              count=followup.requested_count(message))
     except LookupError:
         return _reply("Which value should I forecast? Name it, or compute it first.", "tool", model_on, started,
                       plan={"type": "clarify"})
@@ -2627,6 +3272,27 @@ def _trend_answer(message, t, model_on, started) -> dict:
                                                              "result": _jsonable(t)}])
 
 
+def _window_owned_by_scope(calls: list[dict], sc: dict | None, notes: list[str]) -> None:
+    """The question names a period ("in February 2025", "the second half of 2024"): Silt's scope reader has already
+    limited the records to it, from the question's own words. A date filter the model adds on that same column can
+    only repeat that window or contradict it (a wrong day, a wrong half), so it is removed and the removal is said."""
+    tcol = ((sc or {}).get("time") or {}).get("column") if scoping.active(sc) else None
+    if not tcol:
+        return
+    dropped = []
+    for c in calls:
+        fl = (c.get("args") or {}).get("filters")
+        if not fl:
+            continue
+        keep = [f for f in fl if f.get("column") != tcol]
+        if len(keep) != len(fl):
+            dropped += [f"{f['column']} {f['op']} {f.get('value')}" for f in fl if f.get("column") == tcol]
+            c["args"]["filters"] = keep
+    if dropped:
+        notes.append("The period comes from the question (" + scoping.describe(sc) + "); the model's own date filter ("
+                     + "; ".join(dict.fromkeys(dropped)) + ") was not used.")
+
+
 def _ask_planned(message: str, df: pd.DataFrame, memory: dict, model_on: bool, started: float) -> dict:
     notes: list[str] = []
     plan, source, first_pass = None, "rules", None
@@ -2649,6 +3315,8 @@ def _ask_planned(message: str, df: pd.DataFrame, memory: dict, model_on: bool, s
                 refused.append(str(e))
             except tools.InvalidCall as e:
                 errors.append(str(e))
+        if source in ("model", "model_retry"):
+            _window_owned_by_scope(validated, memory.get("_scope"), notes)
         if refused and not any(c["tool"] in ("compute_metric", "describe_column") for c in validated):
             # the aggregation asked for has no meaning for what the column is: said, never computed with a warning
             return _reply("**I can't compute that.** " + " ".join(dict.fromkeys(refused)), "tool", model_on, started,
@@ -2701,10 +3369,27 @@ def _ask_planned(message: str, df: pd.DataFrame, memory: dict, model_on: bool, s
         answer = reply
     elif plan["type"] == "clarify":
         opts = plan.get("options") or []
+        if source in ("model", "model_retry") and opts:
+            # the model's options name columns as it wrote them: resolve to the dataset's own names; when it asks the
+            # user to choose a column, never offer one that does not exist
+            opts, dropped = plan_checks.canonical_options(opts, df, plan.get("question", ""))
+            plan = {**plan, "options": opts}
+            if dropped:
+                notes.append("Options the model offered that are not columns of this dataset were left out: "
+                             + ", ".join(f"`{o}`" for o in dropped[:5]) + ".")
         answer = plan.get("question", "Could you clarify?") + ("\n\nOptions: " + ", ".join(f"`{o}`" for o in opts) if opts else "")
     elif plan["type"] == "decline":
-        answer = ("**I can't compute that.** " if plan.get("role_refusal") else
-                  "**The available data is not sufficient for this.** ") + plan.get("reason", "")
+        reason, head = plan.get("reason", ""), "**The available data is not sufficient for this.** "
+        if re.search(r"advertis|campaign|marketing|ad spend|budget", reason, re.I) and \
+                not re.search(r"advertis|campaign|marketing|ad spend|budget|promot", message, re.I):
+            # a reason about a different request (the model's advertising template): never shown as the explanation
+            reason = ("This request is not an analysis of the records in this file — Silt computes totals, averages, "
+                      "comparisons, trends and forecasts from the data; it does not take actions, make decisions "
+                      "about individual people, or answer from outside knowledge.")
+            head = "**I can't do that with this data.** "
+            notes.append("The model's decline reason referred to something the request did not mention; a plain "
+                         "statement of what Silt can and cannot do was shown instead.")
+        answer = ("**I can't compute that.** " if plan.get("role_refusal") else head) + reason
     elif plan["type"] == "explain_previous":
         if memory.get("last_recommendation"):
             answer = explain.why(memory["last_recommendation"], message)
@@ -2727,8 +3412,9 @@ def _ask_planned(message: str, df: pd.DataFrame, memory: dict, model_on: bool, s
                                       max_tokens=350)
             text = text.split("</think>")[-1].strip()
             text = _check_significance(_drop_boilerplate(text, evidence, notes), evidence, notes)
+            text, fixed = _repair_rounding(text, evidence, message, notes)
             bad = explain.ungrounded(text, evidence, message)
-            grounding = {"checked": True, "ungrounded": bad}
+            grounding = {"checked": True, "ungrounded": bad, "rounding_repaired": fixed}
             if bad:
                 notes.append(f"The model's summary cited numbers not in the results ({', '.join(bad[:5])}); it was not shown.")
             elif text:
@@ -2790,8 +3476,19 @@ def _jsonable(obj):
 
 _ROUTED_RENDER = {"drivers": present.drivers, "understand": present.understand, "missing_values": present.missing_values, "outliers": present.outliers,
                   "patterns": present.patterns, "trend": present.trend, "column_change": present.scenario,
+                  "multi_column_change": present.scenario,
                   "conversion_change": present.scenario, "rate_change": present.scenario,
                   "budget_ranked": lambda r: f"**Scope:** {r['chosen_by']}.\n\n" + explain.render("budget_scenario", r)}
+
+
+def _repair_rounding(text: str, evidence, message: str, notes: list[str]) -> tuple[str, list]:
+    """explain.repair_roundings, with a note when a last-digit rounding slip was corrected (the grounding check
+    that follows is unchanged and still rejects any number that is not a rounding of a result)."""
+    text, fixed = explain.repair_roundings(text, evidence, message)
+    if fixed:
+        notes.append("Rounding in the model's summary was corrected to match the results: "
+                     + ", ".join(f"{a} -> {b}" for a, b in fixed[:5]) + ".")
+    return text, fixed
 
 
 def _narrate(message: str, evidence: list, notes: list[str]) -> tuple[str | None, dict]:
@@ -2806,11 +3503,12 @@ def _narrate(message: str, evidence: list, notes: list[str]) -> tuple[str | None
             return None, {"checked": True, "ungrounded": [], "discarded": "not prose"}
         text = _drop_boilerplate(text, evidence, notes)
         text = _check_significance(text, evidence, notes)
+        text, fixed = _repair_rounding(text, evidence, message, notes)
         bad = explain.ungrounded(text, evidence, message)
         if bad:
             notes.append(f"The model's summary cited numbers not in the results ({', '.join(bad[:5])}); it was not shown.")
             return None, {"checked": True, "ungrounded": bad}
-        return (text or None), {"checked": True, "ungrounded": []}
+        return (text or None), {"checked": True, "ungrounded": [], "rounding_repaired": fixed}
     except Exception as e:  # noqa: BLE001
         notes.append(f"No model summary ({type(e).__name__}).")
         return None, {"checked": False}
@@ -3157,7 +3855,7 @@ def _metric_as_last_calc(out: dict, message: str, df, memory: dict) -> None:
         return
     a = ok[0].get("args") or {}
     fn, col, group = _METRIC_FN.get(str(a.get("aggregation"))), a.get("column"), a.get("group_by")
-    if not fn or a.get("filters") or not isinstance(col, str) or not col.isidentifier() or col not in df.columns or \
+    if not fn or a.get("filters") or a.get("per") or not isinstance(col, str) or not col.isidentifier() or col not in df.columns or \
             (group is not None and (not isinstance(group, str) or not group.isidentifier() or group not in df.columns)):
         return
     spec = {"type": "calc", "derive": {}, "exclude": [], "group_by": group,
@@ -3284,6 +3982,7 @@ def _narrate_calc(message: str, evidence: dict, notes: list[str]) -> tuple[str |
             notes.append("The model's explanation contradicted the computed ranking (" + "; ".join(wrong[:3])
                          + "); it was not shown. The computed results below are complete.")
             return None, {"checked": True, "ungrounded": [], "contradictions": wrong}
+        text, fixed = _repair_rounding(text, evidence, message, notes)
         bad = explain.ungrounded(text, evidence, message)
         if bad:
             notes.append(f"The model's explanation cited numbers the calculator did not produce ({', '.join(bad[:5])}); "

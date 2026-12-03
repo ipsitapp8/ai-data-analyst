@@ -112,6 +112,64 @@ def general_intent(low: str, df: pd.DataFrame) -> dict | None:
     return None
 
 
+_PERIODIC = re.compile(r"\btrends?\b|over time|\b(?:daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b|"
+                       r"\b(?:by|per|each|every|a|month by|week by)\s+(?:day|week|month|quarter|year)\b|time series", re.I)
+_RECORD_WORDS = {"record", "records", "row", "rows", "entry", "entries", "visit", "visits", "admission", "admissions",
+                 "order", "orders", "transaction", "transactions", "booking", "bookings", "ticket", "tickets",
+                 "case", "cases", "appointment", "appointments", "signup", "signups", "registration", "registrations",
+                 "enrolment", "enrolments", "enrollment", "enrollments", "application", "applications", "claim",
+                 "claims", "trip", "trips", "ride", "rides", "call", "calls", "incident", "incidents", "event", "events"}
+_BACKREF = re.compile(r"\b(that|those|it|them|this|these|same|previous|last (?:one|result|answer))\b", re.I)
+
+
+def record_count_trend(message: str, df: pd.DataFrame) -> dict | None:
+    """"Show the monthly patient visit trend", "how many patients visited each month", "orders per week": the number
+    of records (or of distinct patients / customers) per calendar period -- a COUNT over a date column, never a
+    value-frequency table of an id and never one total for all time. None unless the data has a date column, the
+    message asks about time, names no numeric measure, and names what is counted (records, visits, orders, the
+    things an id column identifies, or "how many / number of"). A message that refers back ("plot that per month")
+    is the follow-up handlers' and is left alone."""
+    low = message.lower()
+    if not _PERIODIC.search(low) or _BACKREF.search(low):
+        return None
+    dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
+    if not dates:
+        return None
+    from app.analyst import intent
+    from app.analyst import semantics
+    from app.analyst.deliverables import _group_col, _stem, measures_in
+    from app.analyst.schema_profile import _tokens as col_tokens
+    prof = semantics.profile(df)
+    if measures_in(message, df, prof) or _numeric_named(df, low):
+        return None                       # a measure is named: the measure's own trend
+    if _group_col(message, df, prof):
+        return None                       # "visits per month by city": a breakdown, not one series
+    words = re.findall(r"[a-z]+", low)
+    date_words = {col_tokens(c)[0] for c in dates if col_tokens(c)}
+    roles = prof["roles"]
+    counted, noun = None, None
+    for w in words:
+        if w in _RECORD_WORDS or _stem(w) in {_stem(x) for x in date_words}:
+            noun = noun or w
+            continue
+        c = intent.count_target(w, df, roles) if len(w) > 3 else None
+        if c is not None and roles.get(c, {}).get("role") == "identifier":
+            counted, noun = counted or c, noun or w
+        elif intent._is_record_noun(w, df, roles) and len(w) > 3:  # noqa: SLF001 - "patients" with one id per record
+            noun = noun or w
+    asks_count = bool(re.search(r"\b(how many|number of|count|counts|volume|footfall)\b", low))
+    if noun is None and not asks_count:
+        return None
+    if re.search(r"\b(average|mean|median|total|sum)\b", low) and not asks_count:
+        return None                       # "average per month" of something unnamed: the measure is asked about
+    from app.analyst.followup import auto_freq
+    date = next((c for c in dates if _stem(col_tokens(c)[0]) == _stem(noun or "")), dates[0]) if noun else dates[0]
+    freq = ("W" if re.search(r"week", low) else "Q" if re.search(r"quarter", low) else "Y" if re.search(r"year|annual", low)
+            else "M" if re.search(r"month", low) else "D" if re.search(r"\b(day|daily)\b", low) else auto_freq(df[date]))
+    return {"type": "router", "tool": "trend", "args": {"value": counted, "freq": freq, "agg": "count", "date": date},
+            "reason": "records counted per period"}
+
+
 def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | None:
     """A plan for a request the planner's tools do not cover, or None. `memory` holds the group
     the previous answer ranked first, so "why is that region better?" knows which one."""
@@ -164,6 +222,9 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
         return {"type": "router", "tool": "patterns", "args": {}, "reason": "unusual patterns"}
 
     # --- trends over time --------------------------------------------------------
+    counted = record_count_trend(message, df)
+    if counted is not None:
+        return counted
     if re.search(r"\btrends?\b|over time|monthly|by month|per month|each month|month by month|weekly|by week|"
                  r"quarterly|by quarter|time series", bare):
         dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
@@ -195,7 +256,12 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
     # --- hypothetical scenarios -------------------------------------------------
     pcts = [float(x) for x in _PCT.findall(low)]
     hypothetical = re.search(r"what if|what happens|what would happen|suppose|assum|imagine|if we|scenario|"
-                             r"can we (increase|grow|raise|reduce|cut|improve)|could we", low)
+                             r"can we (increase|grow|raise|reduce|cut|improve)|could we", low) or (
+        # a command to change a column by an amount ("Increase revenue by 10% twice", "Reduce costs by 500"): the same
+        # hypothetical, asked in the imperative -- only with a numeric column named and an amount or a multiple
+        re.match(r"\s*(?:please\s+|let'?s\s+|now\s+)?(?:increase|raise|grow|boost|reduce|decrease|cut|lower|"
+                 r"double|halve|triple)\b", low)
+        and (re.search(r"\d", low) or re.search(r"\bdoubl|\bhalv|\btripl", low)) and _numeric_named(df, low))
     if not hypothetical:
         return None
     if re.search(r"\b(budget|ad spend|advertis|marketing spend|spend)\b", low) and "conversion" not in low:
@@ -242,7 +308,35 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
         return {"type": "router", "tool": "rate_change",
                 "args": {"column": col, "value": positive, "change": direction * pcts[0], "unit": unit},
                 "reason": "rate scenario"}
+    multi = _several_changes(message, df, roles)
+    if multi is not None:
+        return multi
     named = _numeric_named(df, low)
+    if len(named) == 1:
+        # the What-If page's reader decides what the amount is: "doubles" / "2x" (a multiple), "by 500" (an amount),
+        # "10% twice" (a repeat), ... -- anything it cannot pin down is asked, never guessed
+        from app import scenario_nl as nl
+        ch, question = _data_change(nl._normalize(message), named[0], df)  # noqa: SLF001
+        if question:
+            return _clarify(question, [], "scenario size")
+        if ch is not None and "change_pct" not in ch:
+            return {"type": "router", "tool": "multi_column_change",
+                    "args": {"changes": [ch], "group": roles.get("area") or roles.get("campaign")},
+                    "reason": "an amount added to a column, with its scope stated"}
+        if ch is not None and not pcts:
+            pcts, direction = [abs(ch["change_pct"])], (1 if ch["change_pct"] > 0 else -1)
+    if pcts and len(named) > 1:
+        # one amount, several columns ("revenue and cost increase by 10%"): never change only the first one named
+        group = roles.get("area") or roles.get("campaign")
+        stated = re.findall(r"(?<![\w.])\d+(?:\.\d+)?", low)
+        if len(set(pcts)) == 1 and len(stated) == len(pcts) and re.search(r"\band\b|\bboth\b|,", low) and not re.search(
+                r"\b(?:happen|happens|effect|impact|affect)\b|\bon (?:the )?\w+$", low):
+            return {"type": "router", "tool": "multi_column_change",
+                    "args": {"changes": [{"column": c, "change_pct": direction * abs(pcts[0])} for c in named],
+                             "group": group},
+                    "reason": "one percentage change applied to each column named"}
+        return _clarify(f"Which column should change by {pcts[0]:g}%? The question names " +
+                        ", ".join(f"`{c}`" for c in named) + ".", named, "scenario column")
     if pcts and named:
         group = roles.get("area") or roles.get("campaign")
         return {"type": "router", "tool": "column_change",
@@ -255,13 +349,112 @@ def route(message: str, df: pd.DataFrame, memory: dict | None = None) -> dict | 
     return None
 
 
+_EACH = re.compile(r"\b(?:each|every)\s+(?!of\b)\w+|\bper (?:record|row|entry|line)\b|\bapiece\b|\bacross the board\b")
+_TOTAL = re.compile(r"\bin total\b|\boverall\b|\baltogether\b|\bcombined\b|\bin aggregate\b|\bacross all\b")
+
+
+def _amount_scope(text: str, column: str) -> str | None:
+    """Whether an amount ("by 500") is meant for each record or for the column's total -- only when the words say so.
+    A bare "total" counts unless the column's own name has the word (total_bill: "total bill" names the column)."""
+    each, total = bool(_EACH.search(text)), bool(_TOTAL.search(text))
+    if not total and "total" not in str(column).lower():
+        total = bool(re.search(r"\btotal\b", text))
+    return "each" if each and not total else "total" if total and not each else None
+
+
+def _data_change(clause: str, column: str, df: pd.DataFrame) -> tuple[dict | None, str | None]:
+    """One clause's change to one data column, read with the What-If page's reader: (change, None), (None, question)
+    or (None, None) when the clause states no change this path handles (percentage points stay with the caller)."""
+    from app import scenario_nl as nl
+    amt = nl._amount(clause)                                        # noqa: SLF001
+    if amt is None or amt["kind"] == "pp":
+        return None, None
+    k, v = amt["kind"], amt["value"]
+    if k == "pct":
+        return {"column": column, "change_pct": float(v)}, None
+    if k == "repeat":
+        return None, nl.repeat_question(column, v, amt["times"])
+    if k == "unclear_multiple":
+        return None, (f"“{v:g}x” for {column} has more than one reading. Should it become {v:g} times its current value, "
+                      f"or a fraction of it (for example “halves” or “down 50%”)?")
+    if k == "conflict":
+        return None, f"Should {column} go up or down by {abs(v):g}%? The sentence says both."
+    total = float(pd.to_numeric(df[column], errors="coerce").sum())
+    scope = _amount_scope(clause, column)
+    if k == "set":
+        if scope == "total":
+            return {"column": column, "absolute": float(v) - total, "scope": "total"}, None
+        return None, (f"Should the total of {column} become {v:,.10g} (it is {total:,.10g} now), or should each record "
+                      f"be set to {v:,.10g}? Say for example “total {column} to {v:,.10g}”.")
+    if scope is None:
+        return None, (f"Should {column} change by {v:+,.10g} on each record, or by {v:+,.10g} in total (spread over the "
+                      f"records in proportion to their values)? Say “on each record” or “in total”.")
+    return {"column": column, "absolute": float(v), "scope": scope}, None
+
+
+def _several_changes(message: str, df: pd.DataFrame, roles: dict) -> dict | None:
+    """"What if revenue increases by 10% while cost increases by 5%": one change per clause, each paired with the one
+    column its clause names, applied once each (analyst/scenario.multi_column_change). The clause reader is the
+    What-If page's own (scenario_nl), so a sentence means the same thing in both places. None when the sentence has
+    fewer than two changes; a question when a change cannot be paired with exactly one column, is not a percentage,
+    or contradicts another change to the same column -- never one change applied and the other dropped."""
+    from app import scenario_nl as nl
+    t = nl._normalize(message)                                      # noqa: SLF001 - one shared reader
+    clauses = [c for c in nl._split_clauses(t) if re.search(r"\d|\bdoubl|\bhalv|\btripl", c)]  # noqa: SLF001
+    if len(clauses) < 2:
+        return None
+    changes, unclear, last, last_dir = [], [], None, None
+    for c in clauses:
+        cols = _numeric_named(df, c)
+        if nl._amount(c) is None and not (last_dir and len(cols) == 1):  # noqa: SLF001
+            continue
+        if not cols and last is not None:
+            cols = [last]          # "revenue up 10% and down 5%": the second clause is about the same column
+        last = cols[0] if len(cols) == 1 else None
+        if nl._direction(c):                                        # noqa: SLF001
+            last_dir = "increase" if nl._direction(c) > 0 else "decrease"  # noqa: SLF001
+        elif last_dir and len(cols) == 1:
+            c = f"{last_dir} {c}"  # "revenue up 10% and cost by 500": the verb carries over to the second column
+        if len(cols) != 1:
+            unclear.append(f"“{c.strip()}” names " + ("no numeric column" if not cols else
+                                                       "several columns: " + ", ".join(f"`{x}`" for x in cols)))
+            continue
+        ch, question = _data_change(c, cols[0], df)
+        if question:
+            unclear.append(question)
+            continue
+        if ch is None:
+            unclear.append(f"“{c.strip()}” gives no change I can apply to `{cols[0]}` (give a %, or an amount with “on "
+                           f"each record” or “in total”)")
+            continue
+        prev = next((x for x in changes if x["column"] == cols[0]), None)
+        if prev is not None and prev != ch:
+            unclear.append(f"`{cols[0]}` is changed twice ({scenario.change_label(prev)} and {scenario.change_label(ch)})")
+            continue
+        if prev is None:
+            changes.append(ch)
+    if unclear:
+        return _clarify("I can apply only changes I can read exactly, so nothing has been applied yet. "
+                        + " ".join(u if u[-1:] in ("?", ".") or u.endswith("”.") else u[:1].upper() + u[1:] + "."
+                                   for u in unclear), [],
+                        "several changes")
+    if len(changes) < 2:
+        return None
+    return {"type": "router", "tool": "multi_column_change",
+            "args": {"changes": changes, "group": roles.get("area") or roles.get("campaign")},
+            "reason": "several percentage changes at once"}
+
+
 def run(plan: dict, df: pd.DataFrame, memory: dict, filename: str | None = None) -> dict:
     t, a = plan["tool"], plan["args"]
     from app.analyst import tools as _tools
-    if t == "trend":
+    if t == "trend" and a.get("agg") != "count":
         _tools.role_check(df, a.get("value"), a.get("agg", "sum"))
     elif t in ("outliers", "column_change", "rate_change") and a.get("column"):
         _tools.role_check(df, a["column"], "mean")      # an identifier has no distribution, total or level to change
+    elif t == "multi_column_change":
+        for ch in a["changes"]:
+            _tools.role_check(df, ch["column"], "mean")
     if t == "understand":
         return overview.understand(df, filename)
     if t == "missing_values":
@@ -271,11 +464,13 @@ def run(plan: dict, df: pd.DataFrame, memory: dict, filename: str | None = None)
     if t == "patterns":
         return overview.patterns(df)
     if t == "trend":
-        return overview.trend(df, a["value"], freq=a.get("freq", "M"), agg=a.get("agg", "sum"))
+        return overview.trend(df, a["value"], date=a.get("date"), freq=a.get("freq", "M"), agg=a.get("agg", "sum"))
     if t == "drivers":
         return overview.drivers(df, a["group_column"], a["group"], a.get("outcome"))
     if t == "column_change":
         return scenario.column_change(df, a["column"], a["change_pct"], memory, a.get("group"))
+    if t == "multi_column_change":
+        return scenario.multi_column_change(df, a["changes"], a.get("group"))
     if t == "budget_ranked":
         from app.analyst import business
         perf = business.performance(df)
