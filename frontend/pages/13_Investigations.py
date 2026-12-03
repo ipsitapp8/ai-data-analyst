@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from api_client import (ApiError, ask_investigation, create_hypothesis_investigation, create_investigation, get_investigation,
-                        get_investigation_statistics, list_datasets, list_investigations, list_metrics)
+                        get_investigation_statistics, list_datasets, list_investigations, list_metrics, preview_investigation)
 from style.theme import (DASHBOARD_TOKENS, badge, esc, figure_from_json, html, page_setup, plot, render_sidebar,
                          require_active_team)
 
@@ -119,7 +119,22 @@ if step == STEPS[0]:
                     st.session_state["investigation_id"] = out["investigation_id"]
                     st.switch_page("pages/3_Analyses.py")
                 except ApiError as e:
-                    st.error(str(e))
+                    # "Your question could mean more than one column": the planner knows the choices; offer them as buttons
+                    # that rewrite the question, rather than a bare "422: ..." the user cannot act on.
+                    choices: list[dict] = []
+                    try:
+                        choices = ((preview_investigation(ds["id"], why.strip()).get("clarification") or {}).get("options")) or []
+                    except ApiError:
+                        pass
+                    reason = str(e).split(":", 1)[-1].strip() if str(e).startswith("422") else str(e)
+                    if choices:
+                        st.warning(reason.split(" Name one of")[0].split(" Which grouping")[0].strip()
+                                   + " Pick the one you mean and Silt will re-run the question with it.")
+                        for box, opt in zip(st.columns(min(len(choices), 3)), choices):
+                            box.button(opt["label"], key=f"iv_opt_{opt['label']}", on_click=_use_example,
+                                       args=(opt["question"],), use_container_width=True)
+                    else:
+                        st.error(reason)
 
             st.write("")
             if time_cols and numeric:
