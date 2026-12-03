@@ -154,3 +154,7 @@ html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tab"][aria-selected="tr
 .stApp:has(.lm-scope) .pl-pillar p { font: 400 14.5px/1.6 Inter, system-ui, sans-serif; color: #A1A1AA; margin: 0; max-width: 34ch; }
 @media (max-width: 860px) { .stApp:has(.lm-scope) .pl-pillars { grid-template-columns: 1fr; gap: 28px; } .stApp:has(.lm-scope) .pl-node code { display: none; } .stApp:has(.lm-scope) .pl-ico { width: 48px; height: 48px; } .stApp:has(.lm-scope) .pl-line, .stApp:has(.lm-scope) .pl-fill { top: 24px; } .stApp:has(.lm-scope) .pl-packet { top: 17px; } }
 @media (prefers-reduced-motion: reduce) { .stApp:has(.lm-scope) :is(.pl-fill, .pl-packet, .pl-ico, .pl-node code) { animation: none !important; } .stApp:has(.lm-scope) .pl-fill { transform: scaleX(1); } .stApp:has(.lm-scope) .pl-node code { opacity: .8; } }
+
+/* the closing call to action and the ticker: black, so the dimmed orb sits behind readable text */
+.stApp:has(.lm-scope) .lm-final-card { background: rgba(5,5,6,.88) !important; border: 1px solid rgba(255,255,255,.12) !important; box-shadow: none !important; }
+.stApp:has(.lm-scope) .lm-marq .track span { background: #070708 !important; border-color: rgba(255,255,255,.12) !important; }
