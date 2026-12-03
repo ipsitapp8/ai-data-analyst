@@ -205,16 +205,6 @@ def aggregation_problem(df: pd.DataFrame, c, fn: str, role: dict | None = None) 
     return None
 
 
-def name_problem(c, fn: str) -> str | None:
-    """`aggregation_problem` judged from the column's name alone, for callers that hold only the stored profile:
-    "identifier" (never summed or averaged), "level" (never summed) or None."""
-    if fn in ("count", "count_distinct", "nunique"):
-        return None
-    if _code_named(c) or _tokens(c) & {"year", "yr"}:
-        return "identifier"
-    return "level" if fn == "sum" and _tokens(c) & _LEVEL_TOKENS else None
-
-
 def measure_options(df: pd.DataFrame, limit: int = 8) -> list:
     """Columns to offer when Silt asks "which value?": numbers that measure something -- never an identifier or code,
     a year, a yes/no flag, a constant or a clock time. (Identifiers stay available for counting and grouping.)"""
