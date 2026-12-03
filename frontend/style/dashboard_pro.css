@@ -1,19 +1,19 @@
 /* ===== Dashboards page: the plain business look. Loaded last by inject_dashboard_theme(), so it only ever
    applies to the Dashboards page. One sans font, one blue accent, solid slate surfaces, no glow or glass. ===== */
 .stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) {
-  --dp-bg: #0E1420; --dp-surface: #121A29; --dp-card: #172131; --dp-inset: #0F1623; --dp-line: #263247;
-  --dp-text: #E6EAF2; --dp-muted: #9AA6B8; --dp-accent: #4F8EF7;
+  --dp-bg: #070708; --dp-surface: #0F0F11; --dp-card: #151417; --dp-inset: #0B0B0D; --dp-line: #2A261F;
+  --dp-text: #F2EFE7; --dp-muted: #9C9587; --dp-accent: #E8B04B;
   --font: Inter, "Segoe UI", system-ui, sans-serif;
-  --bg-card: var(--dp-card); --bg-inset: var(--dp-inset); --bg-card-hover: #1C2840;
-  --border: var(--dp-line); --border-strong: #34435E;
-  --text-primary: var(--dp-text); --text-secondary: #C3CCDA; --text-muted: var(--dp-muted);
-  --accent: var(--dp-accent); --accent-dim: #3B78E0; --accent-ink: #8DB6FA;
-  --accent-bg: rgba(79,142,247,.14); --accent-border: rgba(79,142,247,.42);
+  --bg-card: var(--dp-card); --bg-inset: var(--dp-inset); --bg-card-hover: #1C1A16;
+  --border: var(--dp-line); --border-strong: #403A2E;
+  --text-primary: var(--dp-text); --text-secondary: #CFCABD; --text-muted: var(--dp-muted);
+  --accent: var(--dp-accent); --accent-dim: #C99530; --accent-ink: #F3C66E;
+  --accent-bg: rgba(232,176,75,.14); --accent-border: rgba(232,176,75,.42);
   --dash-surface: var(--dp-surface); --dash-card-shadow: none; --dash-shadow: none; --dash-gap: 18px;
   --glass-bg: var(--dp-card); --glass-line: var(--dp-line); --glass-sh: none;
-  --dash-c1: #4F8EF7; --dash-c2: #2EC4B6; --dash-c3: #F4B942; --dash-c4: #E4572E; --dash-c5: #9B8AE6; --dash-c6: #6FCF97;
+  --dash-c1: #E8B04B; --dash-c2: #2EC4B6; --dash-c3: #F4B942; --dash-c4: #E4572E; --dash-c5: #9B8AE6; --dash-c6: #6FCF97;
 }
-.stApp, [data-testid="stAppViewContainer"] { background: #0E1420 !important; }
+.stApp, [data-testid="stAppViewContainer"] { background: #070708 !important; }
 .stApp::before, .stApp::after { display: none !important; }
 
 /* the one surface the dashboard sits on */
@@ -47,11 +47,11 @@
   border-radius: 8px !important; border: 1px solid var(--dp-line) !important; background: transparent !important;
   color: var(--dp-text) !important; min-height: 36px; font-size: 13px; font-weight: 500;
 }
-.stApp .stMain button[kind="secondary"]:hover { border-color: var(--dp-accent) !important; color: #fff !important; background: rgba(79,142,247,.10) !important; }
+.stApp .stMain button[kind="secondary"]:hover { border-color: var(--dp-accent) !important; color: #fff !important; background: rgba(232,176,75,.10) !important; }
 .stApp .stMain button[kind="primary"], .stApp .stMain button[kind="primary"]:hover, .stApp [data-baseweb="popover"] button[kind="primary"] {
-  background: var(--dp-accent) !important; border-color: var(--dp-accent) !important; color: #fff !important; border-radius: 8px !important;
+  background: linear-gradient(180deg, #F1C66F, #D9A441) !important; border-color: #D9A441 !important; color: #1A1305 !important; border-radius: 8px !important;
 }
-.stApp .stMain button[kind="primary"] p, .stApp [data-baseweb="popover"] button[kind="primary"] p { color: #fff !important; }
+.stApp .stMain button[kind="primary"] p, .stApp [data-baseweb="popover"] button[kind="primary"] p { color: #1A1305 !important; }
 .stApp .stMain .st-key-dash_actions { justify-content: flex-start !important; gap: 8px !important; margin: 0 0 6px 0; }
 .stApp .stMain .st-key-dash_actions button { padding-left: 14px !important; padding-right: 14px !important; }
 
@@ -74,7 +74,7 @@
   top: 16px; bottom: 16px; left: 0; width: 3px; height: auto; border-radius: 0 3px 3px 0; background: var(--dp-accent);
 }
 .stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button:hover:not(:disabled) {
-  border-color: #34435E !important; background: #1C2840 !important; transform: none !important;
+  border-color: #403A2E !important; background: #1C1A16 !important; transform: none !important;
 }
 .stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button p {
   font: 500 12px/1.4 Inter, system-ui, sans-serif !important; letter-spacing: .05em !important; text-transform: uppercase; color: var(--dp-muted) !important;

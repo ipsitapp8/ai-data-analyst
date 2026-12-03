@@ -37,13 +37,13 @@ from style.theme import (
 
 # A calm, business palette for the data (blue first), and slate text for the chart frame.
 PRO_COLORWAY = DASHBOARD_PRO_COLORWAY
-_SLATE = {"text": "#E6EAF2", "muted": "#9AA6B8", "grid": "rgba(148,163,184,0.14)", "line": "rgba(148,163,184,0.30)"}
+_SLATE = {"text": "#F2EFE7", "muted": "#9C9587", "grid": "rgba(242,239,231,0.10)", "line": "rgba(242,239,231,0.24)"}
 
 
 def _pro(fig):
     """Slate text and gridlines on the dashboard's charts. Only the frame changes, never the data."""
     fig.update_layout(font=dict(color=_SLATE["muted"]), legend=dict(font=dict(color=_SLATE["muted"])),
-                      hoverlabel=dict(bgcolor="#172131", bordercolor=_SLATE["line"], font=dict(color=_SLATE["text"])))
+                      hoverlabel=dict(bgcolor="#151417", bordercolor=_SLATE["line"], font=dict(color=_SLATE["text"])))
     axis = dict(gridcolor=_SLATE["grid"], zerolinecolor=_SLATE["line"], linecolor=_SLATE["line"], color=_SLATE["muted"],
                 tickfont=dict(color=_SLATE["muted"]), title_font=dict(color=_SLATE["muted"]))
     fig.update_xaxes(**axis)

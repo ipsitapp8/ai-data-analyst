@@ -999,7 +999,7 @@ def test_the_dashboard_look_is_applied_on_the_dashboard_page_only(api, ws):
     assert declared.startswith("<style>.stMain,") and ":root" not in sheet, "tokens are set on the main area, never globally"
     assert "stSidebar" not in sheet, "the sidebar keeps the base look"
     assert all(f"{name}: {value};" in declared for name, value in theme.DASHBOARD_TOKENS.items())
-    assert theme.ACCENT == "#a78bfa" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
+    assert theme.ACCENT == "#E8B04B" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
 
 
 def test_the_dashboard_shows_whatever_the_analysis_produced(api, ws):

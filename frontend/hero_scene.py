@@ -18,8 +18,8 @@ canvas{display:block;width:100%;height:100%}
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TAU = Math.PI * 2, T = 18, GOLD = Math.PI * (3 - Math.sqrt(5));
-const PAL = [[168, 85, 247], [255, 196, 108], [255, 122, 184]];   // violet, amber, pink
-const DIM = [122, 112, 196];
+const PAL = [[232, 176, 75], [255, 218, 140], [190, 128, 40]];   // gold, pale gold, deep gold
+const DIM = [196, 164, 104];
 let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, R = 0, N = 0, P = [], sprites = [], dimSprite;
 let mx = .5, my = .5, tmx = .5, tmy = .5, mouseIn = false;
 
@@ -161,16 +161,16 @@ function draw(t, dt) {
   // core glow under the sphere
   if (sw > .01) {
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.5);
-    g.addColorStop(0, `rgba(170,120,255,${.22 * sw})`); g.addColorStop(.45, `rgba(110,60,210,${.12 * sw})`); g.addColorStop(1, 'rgba(60,30,140,0)');
+    g.addColorStop(0, `rgba(232,176,75,${.20 * sw})`); g.addColorStop(.45, `rgba(170,110,30,${.11 * sw})`); g.addColorStop(1, 'rgba(70,40,8,0)');
     ctx.fillStyle = g; ctx.fillRect(cx - R * 1.6, cy - R * 1.6, R * 3.2, R * 3.2);
   }
   // scan wave
   const waveOn = t > 4 && t < 8.6 && jk < .3, waveR = ss(4, 8.2, t) * Math.hypot(W, H) * .62;
   if (waveOn) {
     ctx.beginPath(); ctx.arc(cx, cy, waveR, 0, TAU);
-    stroke(`rgba(214,190,255,${.16 * (1 - ss(7.6, 8.6, t))})`, 1.2);
+    stroke(`rgba(255,226,160,${.16 * (1 - ss(7.6, 8.6, t))})`, 1.2);
     ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, waveR - 7), 0, TAU);
-    stroke(`rgba(168,85,247,${.05 * (1 - ss(7.6, 8.6, t))})`, 5);
+    stroke(`rgba(212,150,40,${.05 * (1 - ss(7.6, 8.6, t))})`, 5);
   }
 
   // particles
@@ -216,7 +216,7 @@ function draw(t, dt) {
         const yy = y3 * ca - z3 * sa, zz = y3 * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(206,176,255,${.1 * sw})`, .8);
+      stroke(`rgba(240,205,130,${.1 * sw})`, .8);
     }
     for (const lat of [-.6, -.2, .2, .6]) {
       ctx.beginPath(); const rr = Math.sqrt(1 - lat * lat);
@@ -225,12 +225,12 @@ function draw(t, dt) {
         const yy = lat * ca - z3 * sa, zz = lat * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(206,176,255,${.08 * sw})`, .8);
+      stroke(`rgba(240,205,130,${.08 * sw})`, .8);
     }
   }
   if (t > 13.6 && t < 16.8 && jk < .3) for (const off of [0, .5]) {
     const k = clamp((t - 13.6 - off) / 2.6); if (k <= 0 || k >= 1) continue;
-    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(225,205,255,${.34 * (1 - k)})`, 1.4);
+    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(255,225,165,${.34 * (1 - k)})`, 1.4);
   }
   caption(t);
 }

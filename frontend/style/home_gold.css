@@ -1,0 +1,18 @@
+/* Home only (loaded by Home.py): the same page and animation, in black and gold instead of violet. */
+html, html body { background: #050505 !important; }
+html body .stApp { background: transparent !important; }
+html body .stApp::before {
+  background:
+    radial-gradient(circle at center, rgba(232,176,75,.13) 0%, rgba(232,176,75,0) 62%) no-repeat,
+    radial-gradient(circle at center, rgba(160,100,30,.10) 0%, rgba(160,100,30,0) 62%) no-repeat,
+    radial-gradient(circle at center, rgba(255,214,130,.05) 0%, rgba(255,214,130,0) 62%) no-repeat !important;
+  background-size: 56vw 56vw, 50vw 50vw, 38vw 38vw !important;
+}
+html body .stApp::after { background-image: linear-gradient(rgba(232,176,75,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(232,176,75,.035) 1px, transparent 1px) !important; }
+html body .stApp .h-hero span { background: none !important; -webkit-text-fill-color: #F3C66E !important; color: #F3C66E !important; }
+html body .stApp a { color: #F3C66E; }
+/* Home buttons: a gold-gradient primary and a gold-outline secondary */
+html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"] { background: transparent !important; border: 1px solid #C99530 !important; color: #F3C66E !important; box-shadow: none !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"]:hover { background: rgba(232,176,75,.10) !important; border-color: #E8B04B !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] { background: linear-gradient(180deg, #F1C66F, #D9A441) !important; border: 1px solid #D9A441 !important; color: #1A1305 !important; box-shadow: none !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] p { color: #1A1305 !important; }

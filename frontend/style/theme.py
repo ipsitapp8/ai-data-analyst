@@ -39,8 +39,8 @@ ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 # stays flat and neutral -- that split is normal (Excel, Grafana, Tableau all
 # do it): plain chrome, legible/vivid data encoding.
 CHART_COLORWAY = ["#a78bfa", "#f472b6", "#7dd3fc", "#fbbf24", "#6d5efc", "#4ade80"]
-ACCENT = "#a78bfa"      # violet -- the one interactive/brand UI color on the indigo skin
-ACCENT_2 = "#7dd3fc"    # sky -- in-progress/secondary state
+ACCENT = "#E8B04B"      # gold -- the one interactive/brand UI color on the black-and-gold skin
+ACCENT_2 = "#F3D08A"    # pale gold -- in-progress/secondary state
 
 BASE_CSS = """
 <style>
@@ -505,7 +505,7 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
 # The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
-DASHBOARD_PRO_COLORWAY = ["#4F8EF7", "#2EC4B6", "#F4B942", "#E4572E", "#9B8AE6", "#6FCF97"]
+DASHBOARD_PRO_COLORWAY = ["#E8B04B", "#F3D08A", "#B9822E", "#7C9CC4", "#D96C4B", "#6FCF97"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",
