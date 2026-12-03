@@ -24,7 +24,7 @@ const cb = document.getElementById('back'), cf = document.getElementById('front'
 const bx = cb.getContext('2d'), fx = cf.getContext('2d');
 const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TAU = Math.PI * 2, T = 15;
-const VIO = [139, 92, 246], LAV = [196, 181, 253], PINK = [244, 114, 182], WHITE = [255, 255, 255];
+const VIO = [255, 176, 32], LAV = [255, 214, 110], PINK = [224, 128, 24], WHITE = [255, 255, 255];   // amber gold, pale gold, deep amber
 const AGENT_COL = [LAV, VIO, PINK];                       // Planner, Analyst, Critic
 const WIN = [[1.0, 4.6], [4.8, 8.6], [8.8, 12.0]];        // when each agent is active within the 15 s loop
 const PULSE_AT = 12.0;                                    // the core pulses when the Critic completes
@@ -74,11 +74,11 @@ void main(){
   for (int i = 0; i < 38; i++) { vec3 p = ro + rd * t; float d = map(p); if (d < minD) { minD = d; tmin = t; } if (d < .004) { hit = true; break; } t += d; if (t > 5.) break; }
   float cover = 1.;
   if (!hit && minD < .035) { hit = true; t = tmin; cover = 1. - smoothstep(.004, .035, minD); }
-  vec3 lav = vec3(.78, .70, 1.), vio = vec3(.55, .36, 1.), pnk = vec3(1., .46, .78);
+  vec3 lav = vec3(1., .84, .43), vio = vec3(1., .69, .13), pnk = vec3(.88, .50, .09);
   float energy = max(uAct.x, max(uAct.y, uAct.z));
   if (!hit) {
     float h = exp(-max(minD, 0.) * 3.6) * (1. - smoothstep(.45, .98, length(uv)));
-    vec3 g = mix(vec3(.42, .16, .86), vec3(.95, .35, .85), .35) * h * (.30 + .22 * energy + .45 * uPulse);
+    vec3 g = mix(vec3(.55, .30, .04), vec3(1., .62, .12), .35) * h * (.30 + .22 * energy + .45 * uPulse);
     gl_FragColor = vec4(g, clamp(max(g.r, max(g.g, g.b)) * .9, 0., 1.)); return;
   }
   vec3 p = ro + rd * t, n = nrm(p);
@@ -101,14 +101,14 @@ void main(){
     tint += (lav * uAct.x * sweep + vio * uAct.y * band + pnk * uAct.z * chk) * f * w * st;
     core += exp(-r * 3.3) * st;
   }
-  vec3 body = mix(vec3(.16, .04, .40), vec3(.48, .14, .82), nv);
+  vec3 body = mix(vec3(.12, .07, .01), vec3(.62, .36, .06), nv);
   vec3 col = body * (.42 + .42 * nv);
   col += mix(lav, pnk, .35 + .3 * dot(n, vec3(.3, -.6, .2))) * fil * .95;
   col += tint * 2.1;
-  col += vec3(1., .93, 1.) * core * (1.5 + 3.2 * uPulse + .9 * energy);
+  col += vec3(1., .95, .82) * core * (1.5 + 3.2 * uPulse + .9 * energy);
   col += mix(pnk, lav, nv) * fres * (.95 + .8 * uPulse);
   vec3 L = normalize(vec3(-.45, .65, -.7)), h = normalize(L - rd);
-  col += vec3(1.) * pow(max(dot(n, h), 0.), 60.) * .95 + vec3(.9, .8, 1.) * pow(max(dot(n, normalize(vec3(.5, -.4, -.8) - rd)), 0.), 28.) * .22;
+  col += vec3(1.) * pow(max(dot(n, h), 0.), 60.) * .95 + vec3(1., .9, .7) * pow(max(dot(n, normalize(vec3(.5, -.4, -.8) - rd)), 0.), 28.) * .22;
   col += .05 * vec3(.6 + .4 * sin(n.x * 7.), .15, .7 + .3 * sin(n.z * 7. + 2.)) * fres;
   col = col / (1. + col * .35);
   float alpha = clamp(.80 + fres * .2 + core * .3, 0., 1.) * cover;
@@ -229,7 +229,7 @@ function bead(ctx, x, y, r, col, act, depth) {
   ctx.globalAlpha = (.35 + .5 * act) * k; ctx.drawImage(sp, x - gz, y - gz, gz * 2, gz * 2);
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
   let g = ctx.createRadialGradient(x - r * .3, y - r * .35, r * .05, x, y, r);
-  g.addColorStop(0, 'rgba(255,255,255,.98)'); g.addColorStop(.22, rgba([236, 228, 255], .85)); g.addColorStop(.6, rgba(col, .45 * k + .2)); g.addColorStop(1, rgba([40, 20, 90], .85));
+  g.addColorStop(0, 'rgba(255,255,255,.98)'); g.addColorStop(.22, rgba([255, 236, 196], .85)); g.addColorStop(.6, rgba(col, .45 * k + .2)); g.addColorStop(1, rgba([70, 36, 6], .85));
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
   ctx.strokeStyle = `rgba(255,255,255,${.35 * k + .25 * act})`; ctx.lineWidth = Math.max(.6, r * .09); ctx.beginPath(); ctx.arc(x, y, r - ctx.lineWidth / 2, 0, TAU); ctx.stroke();
   ctx.fillStyle = rgba(col, .5 * k); ctx.beginPath(); ctx.ellipse(x + r * .32, y + r * .4, r * .38, r * .2, -.6, 0, TAU); ctx.fill();
@@ -268,7 +268,7 @@ function draw(t, dt) {
   for (const p of dust) {
     p.y -= p.v * dt * (REDUCE ? 0 : 1); if (p.y < -.02) { p.y = 1.02; p.x = Math.random(); }
     const x = p.x * W + (sx - .5) * -40 * p.z, y = p.y * H + (sy - .5) * -26 * p.z, tw = .45 + .55 * Math.sin(p.tw + t * .8);
-    bx.fillStyle = `rgba(214,200,255,${(.12 + .3 * p.z) * tw})`; bx.fillRect(x, y, .8 + p.z * 1.1, .8 + p.z * 1.1);
+    bx.fillStyle = `rgba(255,214,130,${(.12 + .3 * p.z) * tw})`; bx.fillRect(x, y, .8 + p.z * 1.1, .8 + p.z * 1.1);
   }
 
   anchor();
@@ -292,7 +292,7 @@ function draw(t, dt) {
   if (glOK) drawGL(t, act, ss(WIN[0][0], WIN[0][1] - .4, t) * 2.2 - 1.1, pf);
   else {
     const o = fx.createRadialGradient(cx - R * .3, cy - R * .35, R * .1, cx, cy, R * 1.1);
-    o.addColorStop(0, 'rgba(255,240,255,.95)'); o.addColorStop(.3, rgba(PINK, .55)); o.addColorStop(.7, rgba(VIO, .5)); o.addColorStop(1, rgba(VIO, 0));
+    o.addColorStop(0, 'rgba(255,242,214,.95)'); o.addColorStop(.3, rgba(PINK, .55)); o.addColorStop(.7, rgba(VIO, .5)); o.addColorStop(1, rgba(VIO, 0));
     bx.fillStyle = o; bx.beginPath(); bx.arc(cx, cy, R * 1.1, 0, TAU); bx.fill();
   }
 
