@@ -18,8 +18,8 @@ canvas{display:block;width:100%;height:100%}
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TAU = Math.PI * 2, T = 18, GOLD = Math.PI * (3 - Math.sqrt(5));
-const PAL = [[122, 130, 240], [165, 171, 245], [91, 99, 211]];   // indigo, light indigo, deep indigo
-const DIM = [147, 157, 184];
+const PAL = [[255, 255, 255], [212, 212, 220], [150, 150, 162]];   // white, silver, grey
+const DIM = [160, 160, 170];
 let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, R = 0, N = 0, P = [], sprites = [], dimSprite;
 let mx = .5, my = .5, tmx = .5, tmy = .5, mouseIn = false;
 
@@ -122,7 +122,7 @@ function caption(t) {
   ctx.globalCompositeOperation = 'source-over'; ctx.textBaseline = 'alphabetic';
   for (const [h, s, a] of items) {
     if (a < .01) continue;
-    ctx.globalAlpha = a; ctx.fillStyle = '#A5ABF5'; ctx.font = '500 11px "Geist Mono",ui-monospace,Consolas,monospace';
+    ctx.globalAlpha = a; ctx.fillStyle = '#E4E4E7'; ctx.font = '500 11px "Geist Mono",ui-monospace,Consolas,monospace';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '2px'; ctx.fillText(h, sx + 24, sy + 34);
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
     ctx.fillStyle = 'rgba(244,245,250,.7)'; ctx.font = '400 13.5px Inter,system-ui,sans-serif'; ctx.fillText(s, sx + 24, sy + 54);
@@ -161,16 +161,16 @@ function draw(t, dt) {
   // core glow under the sphere
   if (sw > .01) {
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.5);
-    g.addColorStop(0, `rgba(91,99,211,${.20 * sw})`); g.addColorStop(.45, `rgba(60,68,170,${.11 * sw})`); g.addColorStop(1, 'rgba(20,24,80,0)');
+    g.addColorStop(0, `rgba(255,255,255,${.16 * sw})`); g.addColorStop(.45, `rgba(200,200,215,${.09 * sw})`); g.addColorStop(1, 'rgba(40,40,50,0)');
     ctx.fillStyle = g; ctx.fillRect(cx - R * 1.6, cy - R * 1.6, R * 3.2, R * 3.2);
   }
   // scan wave
   const waveOn = t > 4 && t < 8.6 && jk < .3, waveR = ss(4, 8.2, t) * Math.hypot(W, H) * .62;
   if (waveOn) {
     ctx.beginPath(); ctx.arc(cx, cy, waveR, 0, TAU);
-    stroke(`rgba(190,196,255,${.16 * (1 - ss(7.6, 8.6, t))})`, 1.2);
+    stroke(`rgba(255,255,255,${.16 * (1 - ss(7.6, 8.6, t))})`, 1.2);
     ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, waveR - 7), 0, TAU);
-    stroke(`rgba(91,99,211,${.06 * (1 - ss(7.6, 8.6, t))})`, 5);
+    stroke(`rgba(200,200,215,${.06 * (1 - ss(7.6, 8.6, t))})`, 5);
   }
 
   // particles
@@ -216,7 +216,7 @@ function draw(t, dt) {
         const yy = y3 * ca - z3 * sa, zz = y3 * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(165,171,245,${.1 * sw})`, .8);
+      stroke(`rgba(235,235,245,${.1 * sw})`, .8);
     }
     for (const lat of [-.6, -.2, .2, .6]) {
       ctx.beginPath(); const rr = Math.sqrt(1 - lat * lat);
@@ -225,12 +225,12 @@ function draw(t, dt) {
         const yy = lat * ca - z3 * sa, zz = lat * sa + z3 * ca, per = 1 / (1 - zz * .2);
         const X = cx + R * x3 * per, Y = cy + R * yy * per; j ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
       }
-      stroke(`rgba(165,171,245,${.08 * sw})`, .8);
+      stroke(`rgba(235,235,245,${.08 * sw})`, .8);
     }
   }
   if (t > 13.6 && t < 16.8 && jk < .3) for (const off of [0, .5]) {
     const k = clamp((t - 13.6 - off) / 2.6); if (k <= 0 || k >= 1) continue;
-    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(200,205,255,${.34 * (1 - k)})`, 1.4);
+    ctx.beginPath(); ctx.arc(cx, cy, R * (1.02 + k * .85), 0, TAU); stroke(`rgba(255,255,255,${.34 * (1 - k)})`, 1.4);
   }
   caption(t);
 }

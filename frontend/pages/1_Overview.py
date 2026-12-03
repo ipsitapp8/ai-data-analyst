@@ -135,7 +135,7 @@ with right:
                 x=days, y=counts, mode="lines+markers",
                 line=dict(color=ACCENT, width=2.4, shape="spline"),
                 marker=dict(color=ACCENT, size=7),
-                fill="tozeroy", fillcolor="rgba(91,99,211,0.12)",
+                fill="tozeroy", fillcolor="rgba(255,255,255,0.08)",
                 hovertemplate="%{x}: %{y} analyses<extra></extra>",
             )
         )

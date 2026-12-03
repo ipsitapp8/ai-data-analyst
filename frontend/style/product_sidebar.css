@@ -1,7 +1,7 @@
 /* Sidebar skin: loaded on every page, Home included, so the app reads as one product. */
-.stApp.stApp.stApp [data-testid="stSidebar"] { background: #0B0C14 !important; border-right: 1px solid var(--pr-line, #1D1F30) !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] { background: #000000 !important; border-right: 1px solid var(--pr-line, #1F1F23) !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] :is(p, div, span, button, a):not([data-testid="stIconMaterial"]):not([class*="material"]) { font-family: Inter, "Segoe UI", system-ui, sans-serif !important; }
-.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button p { font-size: 14px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important; color: #939DB8 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button p { font-size: 14px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important; color: #9A9AA3 !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button { border-radius: 8px !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover:not(:disabled) { background: rgba(255,255,255,.05) !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover:not(:disabled) p { color: #fff !important; }
@@ -10,35 +10,35 @@ html body .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] bu
 }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:disabled p { color: #fff !important; font-weight: 600 !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] .sb-wm b { font-size: 16px !important; font-weight: 650 !important; letter-spacing: -.01em !important; }
-.stApp.stApp.stApp [data-testid="stSidebar"] .sb-wm span { font-size: 12px !important; letter-spacing: 0 !important; text-transform: none !important; color: #7B849D !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .sb-wm span { font-size: 12px !important; letter-spacing: 0 !important; text-transform: none !important; color: #7A7A82 !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:not(:disabled) { border: 1px solid transparent !important; background: transparent !important; min-height: 36px !important; }
 .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button { border-color: transparent !important; }
 /* the sidebar body and the top-right user chip: black, not navy */
-.stApp.stApp.stApp [data-testid="stSidebarContent"], .stApp.stApp.stApp [data-testid="stSidebar"] > div { background: #0B0C14 !important; }
-.stApp.stApp.stApp [class*="topbar"] { background: #0E0F19 !important; border-color: #1D1F30 !important; }
-.stApp.stApp.stApp [class*="st-key-topbar"] button { background: #11121C !important; border: 1px solid rgba(255,255,255,.16) !important; color: #F4F5FA !important; }
+.stApp.stApp.stApp [data-testid="stSidebarContent"], .stApp.stApp.stApp [data-testid="stSidebar"] > div { background: #000000 !important; }
+.stApp.stApp.stApp [class*="topbar"] { background: #050505 !important; border-color: #1F1F23 !important; }
+.stApp.stApp.stApp [class*="st-key-topbar"] button { background: #0B0B0C !important; border: 1px solid rgba(255,255,255,.16) !important; color: #F5F5F7 !important; }
 /* brand mark and avatars: indigo, not the old amber */
-.stApp.stApp.stApp [data-testid="stSidebar"] .sb-logo { background: #171829 !important; border: 1px solid rgba(165,171,245,.4) !important; }
-.stApp.stApp.stApp .sb-logo svg { stroke: #A5ABF5 !important; }
-.stApp.stApp.stApp :is(.silt-tb-avatar, [class*="avatar"], [class*="sb-av"]) { background: #171829 !important; border: 1px solid rgba(165,171,245,.4) !important; color: #A5ABF5 !important; }
-.stApp.stApp.stApp [data-testid="stSidebar"] .st-key-sb_account button::before { background: #171829 !important; border: 1px solid rgba(165,171,245,.4) !important; color: #A5ABF5 !important; }
-.stApp.stApp.stApp [data-testid="stSidebar"] .st-key-sb_account button::after { color: #7B849D !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .sb-logo { background: #141416 !important; border: 1px solid rgba(255,255,255,.4) !important; }
+.stApp.stApp.stApp .sb-logo svg { stroke: #E4E4E7 !important; }
+.stApp.stApp.stApp :is(.silt-tb-avatar, [class*="avatar"], [class*="sb-av"]) { background: #141416 !important; border: 1px solid rgba(255,255,255,.4) !important; color: #E4E4E7 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .st-key-sb_account button::before { background: #141416 !important; border: 1px solid rgba(255,255,255,.4) !important; color: #E4E4E7 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .st-key-sb_account button::after { color: #7A7A82 !important; }
 
 /* ===== top navigation (replaces the left sidebar) ===== */
 .stApp.stApp.stApp [data-testid="stSidebar"], .stApp.stApp.stApp [data-testid="stSidebarCollapsedControl"], .stApp.stApp.stApp [data-testid="stExpandSidebarButton"], .stApp.stApp.stApp [data-testid="stHeader"] { display: none !important; }
 .stApp.stApp.stApp .st-key-topnav {
   position: fixed !important; top: 0; left: 0; right: 0; width: 100% !important; z-index: 1000; height: 60px; box-sizing: border-box;
   padding: 0 max(24px, calc((100% - 1120px) / 2 + 24px)) !important; display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important; gap: 2px !important;
-  background: rgba(11,12,20,.86); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid rgba(255,255,255,.07);
+  background: rgba(0,0,0,.86); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid rgba(255,255,255,.07);
 }
 .stApp.stApp.stApp .st-key-topnav > * { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }
 .stApp.stApp.stApp .tn-brand { display: flex; align-items: center; gap: 10px; font: 600 16px/1 Inter, system-ui, sans-serif; letter-spacing: -.01em; color: #fff; margin-right: 22px; }
-.stApp.stApp.stApp .tn-logo { width: 26px; height: 26px; border-radius: 7px; background: #171829; border: 1px solid rgba(165,171,245,.4); display: grid; place-items: center; }
-.stApp.stApp.stApp .tn-logo svg { width: 14px; height: 14px; stroke: #A5ABF5; }
+.stApp.stApp.stApp .tn-logo { width: 26px; height: 26px; border-radius: 7px; background: #141416; border: 1px solid rgba(255,255,255,.4); display: grid; place-items: center; }
+.stApp.stApp.stApp .tn-logo svg { width: 14px; height: 14px; stroke: #E4E4E7; }
 /* every bar item: plain text, no outline */
 html body .stApp.stApp.stApp .st-key-topnav button, html body .stApp.stApp.stApp .st-key-topnav [data-testid="stPopover"] > button {
   background: transparent !important; border: 0 !important; box-shadow: none !important; border-radius: 8px !important; min-height: 36px !important; padding: 0 12px !important;
-  color: #939DB8 !important; font: 500 13.5px/1 Inter, system-ui, sans-serif !important; letter-spacing: 0 !important;
+  color: #9A9AA3 !important; font: 500 13.5px/1 Inter, system-ui, sans-serif !important; letter-spacing: 0 !important;
 }
 html body .stApp.stApp.stApp .st-key-topnav button p { color: inherit !important; font: inherit !important; margin: 0 !important; }
 html body .stApp.stApp.stApp .st-key-topnav button:hover:not(:disabled) { background: rgba(255,255,255,.06) !important; color: #fff !important; }
@@ -47,19 +47,19 @@ html body .stApp.stApp.stApp .st-key-topnav [class*="st-key-tn_on_"] button { co
 /* the account menu on the right */
 html body .stApp.stApp.stApp .st-key-topnav .st-key-tn_account { margin-left: auto !important; }
 html body .stApp.stApp.stApp .st-key-tn_account button { border: 1px solid rgba(255,255,255,.12) !important; border-radius: 999px !important; padding: 0 14px 0 8px !important; color: #fff !important; gap: 8px; }
-html body .stApp.stApp.stApp .st-key-tn_account button::before { content: var(--ini, "S"); width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; background: #171829; border: 1px solid rgba(165,171,245,.45); color: #A5ABF5; font: 600 11px/1 Inter, sans-serif; margin-right: 8px; }
+html body .stApp.stApp.stApp .st-key-tn_account button::before { content: var(--ini, "S"); width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; background: #141416; border: 1px solid rgba(255,255,255,.45); color: #E4E4E7; font: 600 11px/1 Inter, sans-serif; margin-right: 8px; }
 /* the dropdown panels */
-html body [data-testid="stPopoverBody"] { background: #11121C !important; border: 1px solid rgba(255,255,255,.1) !important; border-radius: 12px !important; box-shadow: 0 24px 60px rgba(0,0,0,.5) !important; padding: 8px !important; min-width: 230px; }
-html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button { width: 100% !important; justify-content: flex-start !important; text-align: left; background: transparent !important; border: 0 !important; box-shadow: none !important; border-radius: 8px !important; min-height: 38px !important; padding: 0 12px !important; color: #C3C9DA !important; font: 500 14px/1 Inter, system-ui, sans-serif !important; }
+html body [data-testid="stPopoverBody"] { background: #0B0B0C !important; border: 1px solid rgba(255,255,255,.1) !important; border-radius: 12px !important; box-shadow: 0 24px 60px rgba(0,0,0,.5) !important; padding: 8px !important; min-width: 230px; }
+html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button { width: 100% !important; justify-content: flex-start !important; text-align: left; background: transparent !important; border: 0 !important; box-shadow: none !important; border-radius: 8px !important; min-height: 38px !important; padding: 0 12px !important; color: #CFCFD6 !important; font: 500 14px/1 Inter, system-ui, sans-serif !important; }
 html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button p { color: inherit !important; font: inherit !important; margin: 0 !important; }
 html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button:hover:not(:disabled) { background: rgba(255,255,255,.07) !important; color: #fff !important; }
-html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button:disabled { background: rgba(91,99,211,.16) !important; color: #fff !important; opacity: 1 !important; }
+html body [data-testid="stPopoverBody"][data-testid="stPopoverBody"] [class*="st-key-nav_"][class*="st-key-nav_"] button:disabled { background: rgba(255,255,255,.16) !important; color: #fff !important; opacity: 1 !important; }
 html body .stApp.stApp.stApp .st-key-topnav > *:last-child { margin-left: auto !important; }
 html body [data-testid="stPopoverBody"] [class*="st-key-nav_"] button > div, html body [data-testid="stPopoverBody"] [class*="st-key-nav_"] button p { justify-content: flex-start !important; text-align: left !important; width: 100%; }
 
 /* the top bar wins over the generic secondary-button pill (same selector weight plus the bar's own class twice) */
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .stButton > button, html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav [data-testid="stPopover"] > button {
-  background: transparent !important; border: 0 !important; border-radius: 8px !important; box-shadow: none !important; color: #939DB8 !important;
+  background: transparent !important; border: 0 !important; border-radius: 8px !important; box-shadow: none !important; color: #9A9AA3 !important;
 }
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .stButton > button:hover:not(:disabled), html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav [data-testid="stPopover"] > button:hover { background: rgba(255,255,255,.06) !important; color: #fff !important; }
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .stButton > button:disabled { background: rgba(255,255,255,.07) !important; color: #fff !important; opacity: 1 !important; }

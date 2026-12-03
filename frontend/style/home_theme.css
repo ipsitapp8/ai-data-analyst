@@ -1,24 +1,24 @@
 /* Home (loaded by Home.py): the shared product system -- navy page, Inter, indigo accent, pill buttons -- with the hero
    particle animation kept. Rules use the page prefix plus "html body" so they win over style/home.css. */
-html, html body { background: #0B0C14 !important; }
+html, html body { background: #000000 !important; }
 html body .stApp { background: transparent !important; }
-html body .stApp::before { background: radial-gradient(circle at 50% 0%, rgba(91,99,211,.16) 0%, rgba(91,99,211,0) 55%) no-repeat !important; background-size: 100vw 70vh !important; }
+html body .stApp::before { background: radial-gradient(circle at 50% 0%, rgba(255,255,255,.16) 0%, rgba(255,255,255,0) 55%) no-repeat !important; background-size: 100vw 70vh !important; }
 html body .stApp::after { background-image: none !important; }
 html body .stApp .stMain:has(.hm-scope) {
-  --hm-ink: #FFFFFF; --hm-ink-2: #A5AEC4; --hm-ink-3: #7B849D; --hm-line: rgba(255,255,255,.07); --hm-line-2: rgba(255,255,255,.13);
-  --hm-panel: rgba(255,255,255,.03); --hm-card: #11121C;
-  --hm-amber: #A5ABF5; --hm-amber-hi: #C3C8FA; --hm-amber-soft: rgba(91,99,211,.16);
+  --hm-ink: #FFFFFF; --hm-ink-2: #B4B4BC; --hm-ink-3: #7A7A82; --hm-line: rgba(255,255,255,.07); --hm-line-2: rgba(255,255,255,.13);
+  --hm-panel: rgba(255,255,255,.03); --hm-card: #0B0B0C;
+  --hm-amber: #E4E4E7; --hm-amber-hi: #FFFFFF; --hm-amber-soft: rgba(255,255,255,.16);
   --hm-serif: Inter, ui-sans-serif, system-ui, sans-serif; --hm-sans: Inter, ui-sans-serif, system-ui, sans-serif; --hm-mono: "Geist Mono", ui-monospace, Consolas, monospace;
 }
 html body .stApp .stMain:has(.hm-scope) .h-hero { font-weight: 500 !important; letter-spacing: -.035em !important; line-height: 1.05 !important; }
-html body .stApp .stMain:has(.hm-scope) .h-hero span { font-style: normal !important; background: none !important; -webkit-text-fill-color: #A5ABF5 !important; color: #A5ABF5 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero span { font-style: normal !important; background: none !important; -webkit-text-fill-color: #E4E4E7 !important; color: #E4E4E7 !important; }
 html body .stApp .stMain:has(.hm-scope) :is(.h-ask-q, .h-metric .num, .h-stage-title, .h-how-title, .h-feat-title, em, i) { font-style: normal !important; }
-html body .stApp .stMain:has(.hm-scope) .h-lede { font-size: 17px !important; color: #A5AEC4 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-lede { font-size: 17px !important; color: #B4B4BC !important; }
 html body .stApp .stMain:has(.hm-scope) .h-float, html body .stApp .stMain:has(.hm-scope) .h-strip { border-radius: 12px !important; }
 html body .stApp .stMain:has(.hm-scope) [class*="st-key-home_chips"] button { border-radius: 999px !important; }
-html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] { background: #5B63D3 !important; background-image: none !important; border: 1px solid rgba(255,255,255,.2) !important; color: #fff !important; border-radius: 999px !important; box-shadow: none !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] { background: #FFFFFF !important; background-image: none !important; border: 1px solid rgba(255,255,255,.2) !important; color: #fff !important; border-radius: 999px !important; box-shadow: none !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] p { color: #fff !important; }
-html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]:hover { background: #6B73E6 !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]:hover { background: #E4E4E7 !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"] { background: rgba(255,255,255,.04) !important; border: 1px solid rgba(255,255,255,.14) !important; color: #fff !important; border-radius: 999px !important; box-shadow: none !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"]:hover { background: rgba(255,255,255,.08) !important; }
 
@@ -27,6 +27,20 @@ html body .stApp .stMain:has(.hm-scope) .h-badge { white-space: nowrap !importan
 html body .stApp .stMain:has(.hm-scope) :is(.h-hero, .h-how-title, .h-feat-title, .h-stage-title) { font-family: "Newsreader", Georgia, serif !important; }
 html body .stApp .stMain:has(.hm-scope) .h-hero { font-size: clamp(3rem, 5.6vw, 4.9rem) !important; font-weight: 500 !important; letter-spacing: -.03em !important; line-height: 1.02 !important;
   background: linear-gradient(180deg, #fff 35%, rgba(255,255,255,.55) 100%) !important; -webkit-background-clip: text !important; background-clip: text !important; -webkit-text-fill-color: transparent !important; }
-html body .stApp .stMain:has(.hm-scope) .h-hero span { -webkit-text-fill-color: #B9BEFA !important; color: #B9BEFA !important; background: none !important; font-style: italic !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero span { -webkit-text-fill-color: #E4E4E7 !important; color: #E4E4E7 !important; background: none !important; font-style: italic !important; }
 html body .stApp .stMain:has(.hm-scope) .h-hero span { font-family: "Newsreader", Georgia, serif !important; }
 html body .stApp .stMain:has(.hm-scope) .h-hero { font-size: clamp(2.8rem, 4.7vw, 4.4rem) !important; }
+
+/* ===== Home, pure black: the page layers stay transparent so the particle canvas behind them shows ===== */
+html, html body { background: #000000 !important; }
+html body .stApp.stApp.stApp, html body .stApp.stApp.stApp [data-testid="stAppViewContainer"], html body .stApp.stApp.stApp .stMain, html body .stApp.stApp.stApp [data-testid="stMainBlockContainer"] { background: transparent !important; }
+html body .stApp::before { background: radial-gradient(circle at 50% 0%, rgba(255,255,255,.07) 0%, rgba(255,255,255,0) 55%) no-repeat !important; background-size: 100vw 70vh !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] { background: #FFFFFF !important; border: 1px solid #FFFFFF !important; color: #000000 !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] * { color: #000000 !important; -webkit-text-fill-color: #000000 !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]:hover { background: #E4E4E7 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero span { -webkit-text-fill-color: #B4B4BC !important; color: #B4B4BC !important; }
+/* the two cards never overlap: a tidy column on the right of the hero */
+html body .stApp .stMain:has(.hm-scope) .h-stage { display: flex !important; flex-direction: column !important; align-items: flex-end !important; gap: 16px !important; height: auto !important; min-height: 0 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-stage .h-float { position: static !important; transform: none !important; width: min(300px, 100%) !important; margin: 0 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-stage .h-stage-title { position: static !important; text-align: right; margin-top: 12px !important; }
+html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]::before, html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]::after, html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] svg { color: #000000 !important; stroke: #000000 !important; -webkit-text-fill-color: #000000 !important; }

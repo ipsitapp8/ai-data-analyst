@@ -5,14 +5,14 @@
 
 /* ---- tokens ---- */
 @P {
-  --pr-bg: #0B0C14; --pr-surface: #0E0F19; --pr-card: #11121C; --pr-inset: #0D0E18; --pr-line: #1D1F30; --pr-line-2: #2B2E45;
-  --pr-text: #F4F5FA; --pr-text-2: #C3C9DA; --pr-muted: #939DB8; --pr-accent: #5B63D3; --pr-accent-2: #4B52BF; --pr-accent-ink: #A5ABF5;
+  --pr-bg: #000000; --pr-surface: #050505; --pr-card: #0B0B0C; --pr-inset: #050506; --pr-line: #1F1F23; --pr-line-2: #2E2E33;
+  --pr-text: #F5F5F7; --pr-text-2: #CFCFD6; --pr-muted: #9A9AA3; --pr-accent: #FFFFFF; --pr-accent-2: #D4D4D8; --pr-accent-ink: #E4E4E7;
   --pr-font: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --font: var(--pr-font);
-  --bg-card: var(--pr-card); --bg-inset: var(--pr-inset); --bg-card-hover: #171829; --border: var(--pr-line); --border-strong: var(--pr-line-2);
+  --bg-card: var(--pr-card); --bg-inset: var(--pr-inset); --bg-card-hover: #141416; --border: var(--pr-line); --border-strong: var(--pr-line-2);
   --text-primary: var(--pr-text); --text-secondary: var(--pr-text-2); --text-muted: var(--pr-muted);
   --accent: var(--pr-accent); --accent-dim: var(--pr-accent-2); --accent-ink: var(--pr-accent-ink);
-  --accent-bg: rgba(91,99,211,.14); --accent-border: rgba(91,99,211,.42);
+  --accent-bg: rgba(255,255,255,.14); --accent-border: rgba(255,255,255,.42);
   --ink: var(--pr-text); --glass-bg: var(--pr-card); --glass-line: var(--pr-line); --glass-sh: none;
 }
 
@@ -51,14 +51,14 @@
   color: var(--pr-text) !important; min-height: 36px; font-size: 13.5px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important;
 }
 @P button[kind="secondary"]:hover, @P button[kind="tertiary"]:hover, @P [data-testid="stPopover"] > button:hover, @P [data-testid="stDownloadButton"] button:hover {
-  border-color: var(--pr-accent) !important; background: rgba(91,99,211,.10) !important; color: #fff !important; transform: none !important;
+  border-color: var(--pr-accent) !important; background: rgba(255,255,255,.10) !important; color: #fff !important; transform: none !important;
 }
 @P button[kind="primary"], @P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"], @P button[kind="primaryFormSubmit"]:hover,
 .stApp.stApp.stApp [data-baseweb="popover"] button[kind="primary"] {
-  background: #5B63D3 !important; border: 1px solid #5B63D3 !important; color: #FFFFFF !important; border-radius: 8px !important;
-  box-shadow: none !important; background-image: #5B63D3 !important; min-height: 38px; font-size: 13.5px !important; font-weight: 600 !important; letter-spacing: 0 !important; transform: none !important;
+  background: #FFFFFF !important; border: 1px solid #FFFFFF !important; color: #FFFFFF !important; border-radius: 8px !important;
+  box-shadow: none !important; background-image: #FFFFFF !important; min-height: 38px; font-size: 13.5px !important; font-weight: 600 !important; letter-spacing: 0 !important; transform: none !important;
 }
-@P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"]:hover { background: #6B73E6 !important; border-color: #6B73E6 !important; }
+@P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"]:hover { background: #E4E4E7 !important; border-color: #E4E4E7 !important; }
 @P button[kind="primary"] p, @P button[kind="primaryFormSubmit"] p { color: #FFFFFF !important; font-weight: 600 !important; }
 @P button p { letter-spacing: 0 !important; text-transform: none !important; }
 
@@ -66,12 +66,12 @@
 @P :is([data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"], [data-baseweb="select"] > div) {
   background: var(--pr-inset) !important; border: 1px solid var(--pr-line) !important; border-radius: 8px !important; box-shadow: none !important;
 }
-@P :is([data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div):focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(91,99,211,.18) !important; }
+@P :is([data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div):focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(255,255,255,.18) !important; }
 @P :is(input, textarea, [data-baseweb="select"] *) { color: var(--pr-text) !important; -webkit-text-fill-color: var(--pr-text) !important; font-size: 14px !important; }
 @P [data-testid="stChatInput"], @P [data-testid="stChatInput"] > div {
   background: var(--pr-inset) !important; border: 1px solid var(--pr-line) !important; border-radius: 10px !important; box-shadow: none !important;
 }
-@P [data-testid="stChatInput"]:focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(91,99,211,.18) !important; }
+@P [data-testid="stChatInput"]:focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(255,255,255,.18) !important; }
 @P [data-testid="stChatInput"] button { background: var(--pr-accent) !important; border-radius: 8px !important; }
 
 /* ---- surfaces ---- */
@@ -126,13 +126,13 @@
 
 /* the page sheets carry their own amber/purple palettes and serif/mono fonts as variables; point them at the product tokens */
 @P .stMain {
-  --wx-accent: #5B63D3; --wx-accent-solid: #4B52BF; --wx-accent-soft: rgba(91,99,211,.14);
-  --wx-amber: #5B63D3; --wx-amber-hi: #A5ABF5; --wx-amber-soft: rgba(91,99,211,.14);
-  --iv-amber: #5B63D3; --iv-amber-hi: #A5ABF5; --iv-amber-ink: #FFFFFF; --iv-amber-soft: rgba(91,99,211,.14);
-  --wr-amber: #A5ABF5; --wr-sage: #6FCF97; --wr-blue: #A5ABF5;
-  --wx-ink: #F4F5FA; --wx-ink-2: #C3C9DA; --wx-ink-3: #939DB8; --iv-ink: #F4F5FA; --iv-ink-2: #C3C9DA; --iv-ink-3: #939DB8;
+  --wx-accent: #FFFFFF; --wx-accent-solid: #D4D4D8; --wx-accent-soft: rgba(255,255,255,.14);
+  --wx-amber: #FFFFFF; --wx-amber-hi: #E4E4E7; --wx-amber-soft: rgba(255,255,255,.14);
+  --iv-amber: #FFFFFF; --iv-amber-hi: #E4E4E7; --iv-amber-ink: #FFFFFF; --iv-amber-soft: rgba(255,255,255,.14);
+  --wr-amber: #E4E4E7; --wr-sage: #6FCF97; --wr-blue: #E4E4E7;
+  --wx-ink: #F5F5F7; --wx-ink-2: #CFCFD6; --wx-ink-3: #9A9AA3; --iv-ink: #F5F5F7; --iv-ink-2: #CFCFD6; --iv-ink-3: #9A9AA3;
   --wx-line: rgba(255,255,255,.18); --wx-line-2: rgba(255,255,255,.30); --iv-line: rgba(255,255,255,.18); --iv-line-2: rgba(255,255,255,.30);
-  --wx-panel: #11121C; --iv-panel: #11121C; --wx-hover: rgba(255,255,255,.05); --wx-field: #0D0E18; --iv-field: #0D0E18;
+  --wx-panel: #0B0B0C; --iv-panel: #0B0B0C; --wx-hover: rgba(255,255,255,.05); --wx-field: #050506; --iv-field: #050506;
   --wx-serif: Inter, system-ui, sans-serif; --iv-serif: Inter, system-ui, sans-serif; --wr-serif: Inter, system-ui, sans-serif; --hm-serif: Inter, system-ui, sans-serif;
   --wx-mono: "Geist Mono", ui-monospace, monospace; --iv-mono: "Geist Mono", ui-monospace, monospace;
 }
@@ -146,7 +146,7 @@
 @P [role="tab"]:hover, @P [role="tab"]:hover * { color: var(--pr-text) !important; -webkit-text-fill-color: var(--pr-text) !important; }
 @P [data-testid="stButtonGroup"] button { border-radius: 8px !important; border: 1px solid var(--pr-line) !important; background: transparent !important; box-shadow: none !important; }
 @P [data-testid="stButtonGroup"] button, @P [data-testid="stButtonGroup"] button * { color: var(--pr-text-2) !important; -webkit-text-fill-color: var(--pr-text-2) !important; font-size: 13.5px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important; }
-@P [data-testid="stButtonGroup"] button[aria-checked="true"], @P [data-testid="stButtonGroup"] button[aria-pressed="true"], @P [data-testid="stButtonGroup"] button[aria-selected="true"] { background: rgba(91,99,211,.16) !important; border-color: var(--pr-accent) !important; }
+@P [data-testid="stButtonGroup"] button[aria-checked="true"], @P [data-testid="stButtonGroup"] button[aria-pressed="true"], @P [data-testid="stButtonGroup"] button[aria-selected="true"] { background: rgba(255,255,255,.16) !important; border-color: var(--pr-accent) !important; }
 @P [data-testid="stButtonGroup"] button[aria-checked="true"] *, @P [data-testid="stButtonGroup"] button[aria-pressed="true"] *, @P [data-testid="stButtonGroup"] button[aria-selected="true"] * { color: #fff !important; -webkit-text-fill-color: #fff !important; font-weight: 600 !important; }
 /* small uppercase step labels ("STEP 1A · CONTEXT") become quiet sentence-case labels */
 @P :is([class*="wx-step"], [class*="wx-kicker"], [class*="wx-cap"], [class*="iv-cap"], [class*="iv-kicker"]) { letter-spacing: 0 !important; text-transform: none !important; font-family: var(--pr-font) !important; }
@@ -154,10 +154,10 @@
 
 /* page sheets (what-if, root cause) colour their selected tabs and segmented controls with hard-coded amber at high specificity */
 html body @P .stMain [role="tab"][aria-selected="true"], html body @P .stMain [role="tab"][aria-selected="true"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }
-html body @P .stMain [role="tab"][aria-selected="true"] { background: transparent !important; box-shadow: inset 0 -2px 0 #5B63D3 !important; }
+html body @P .stMain [role="tab"][aria-selected="true"] { background: transparent !important; box-shadow: inset 0 -2px 0 #FFFFFF !important; }
 html body @P .stMain button[role="radio"] { border-radius: 999px !important; border: 1px solid var(--pr-line-2) !important; background: transparent !important; }
 html body @P .stMain button[role="radio"] * { color: var(--pr-text-2) !important; -webkit-text-fill-color: var(--pr-text-2) !important; }
-html body @P .stMain button[role="radio"][aria-checked="true"] { background: rgba(91,99,211,.18) !important; border-color: #5B63D3 !important; }
+html body @P .stMain button[role="radio"][aria-checked="true"] { background: rgba(255,255,255,.18) !important; border-color: #FFFFFF !important; }
 html body @P .stMain button[role="radio"][aria-checked="true"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; font-weight: 600 !important; }
 
 /* ===================== polish pass: one grid, one header, one input style ===================== */
@@ -169,31 +169,42 @@ html body @P .stMain :is(.ds-page-title, .iv-title, .wx-title, .cp-title) {
   background: none !important; margin: 0 0 8px 0 !important; max-width: none !important;
 }
 html body @P .stMain :is(.iv-title, .wx-title, .cp-title) :is(em, i, span) { font: inherit !important; font-style: normal !important; color: inherit !important; -webkit-text-fill-color: inherit !important; }
-html body @P .stMain :is(.ds-page-sub, .iv-sub, .wx-sub) { font: 400 15px/1.55 Inter, system-ui, sans-serif !important; color: #939DB8 !important; max-width: 70ch !important; margin: 0 0 20px 0 !important; }
+html body @P .stMain :is(.ds-page-sub, .iv-sub, .wx-sub) { font: 400 15px/1.55 Inter, system-ui, sans-serif !important; color: #9A9AA3 !important; max-width: 70ch !important; margin: 0 0 20px 0 !important; }
 /* the long intro paragraph repeats the subtitle: keep only the quiet "How it works" disclosure */
 @P .pi-lede { display: none !important; }
 @P .pi { margin: 0 0 16px 0 !important; }
-@P .pi summary { font: 500 13px/1 Inter, system-ui, sans-serif !important; color: #939DB8 !important; }
+@P .pi summary { font: 500 13px/1 Inter, system-ui, sans-serif !important; color: #9A9AA3 !important; }
 /* a title row keeps its action on the far right edge of the column */
 @P [data-testid="stHorizontalBlock"]:has(.ds-page-title) { align-items: flex-start !important; }
 @P [data-testid="stHorizontalBlock"]:has(.ds-page-title) > [data-testid="stColumn"]:first-child { flex: 1 1 0 !important; min-width: 0 !important; }
 @P [data-testid="stHorizontalBlock"]:has(.ds-page-title) > [data-testid="stColumn"]:last-child { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; margin-left: auto !important; }
 /* inputs and dropdowns: one flat dark field, indigo focus ring (the old sheets tinted them purple) */
 html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"], [data-testid="stDateInput"], [data-testid="stTimeInput"]) > div > div {
-  background: #0D0E18 !important; background-color: #0D0E18 !important; border: 1px solid rgba(255,255,255,.12) !important; border-radius: 10px !important; box-shadow: none !important;
+  background: #050506 !important; background-color: #050506 !important; border: 1px solid rgba(255,255,255,.12) !important; border-radius: 10px !important; box-shadow: none !important;
 }
-html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"], [data-testid="stDateInput"]) input, html body @P [data-testid="stTextArea"] textarea { background: transparent !important; background-color: transparent !important; color: #F4F5FA !important; -webkit-text-fill-color: #F4F5FA !important; }
-html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"]) > div > div:focus-within { border-color: #5B63D3 !important; box-shadow: 0 0 0 3px rgba(91,99,211,.2) !important; }
+html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"], [data-testid="stDateInput"]) input, html body @P [data-testid="stTextArea"] textarea { background: transparent !important; background-color: transparent !important; color: #F5F5F7 !important; -webkit-text-fill-color: #F5F5F7 !important; }
+html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"]) > div > div:focus-within { border-color: #FFFFFF !important; box-shadow: 0 0 0 3px rgba(255,255,255,.2) !important; }
 /* small buttons in narrow columns never break their label over two lines */
 @P [data-testid="stColumn"] .stButton button p { white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
 @P [data-testid="stColumn"] .stButton button { min-width: 0; padding-left: 14px !important; padding-right: 14px !important; }
 
 /* secondary buttons everywhere (Copilot suggestions, popovers, forms): one pill, whatever page sheet styled them before */
 html body @P .stMain .stButton > button[kind="secondary"], html body @P .stMain [class*="st-key-ex_"] button {
-  background: rgba(255,255,255,.04) !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; box-shadow: none !important; color: #F4F5FA !important;
+  background: rgba(255,255,255,.04) !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; box-shadow: none !important; color: #F5F5F7 !important;
 }
 html body @P .stMain .stButton > button[kind="secondary"]:hover:not(:disabled), html body @P .stMain [class*="st-key-ex_"] button:hover { background: rgba(255,255,255,.09) !important; border-color: rgba(255,255,255,.26) !important; }
 /* expander titles: Inter, never the monospace some page sheets set */
 html body @P .stMain [data-testid="stExpander"] summary :is(p, span, div):not([data-testid="stIconMaterial"]) { font-family: Inter, system-ui, sans-serif !important; font-weight: 600 !important; font-size: 14px !important; letter-spacing: 0 !important; text-transform: none !important; }
 html body @P .stMain [class*="st-key-ex_"][class*="st-key-ex_"][class*="st-key-ex_"] button, html body @P .stMain [class*="st-key-ex_"][class*="st-key-ex_"][class*="st-key-ex_"] .stButton > button { background: rgba(255,255,255,.04) !important; background-image: none !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; }
-html body @P .stMain [data-testid="stChatInput"] { border: 1px solid rgba(255,255,255,.14) !important; background: #0D0E18 !important; }
+html body @P .stMain [data-testid="stChatInput"] { border: 1px solid rgba(255,255,255,.14) !important; background: #050506 !important; }
+
+/* ===== pure black skin: primary action is a white pill with black text ===== */
+html body @P .stMain button[kind="primary"], html body @P .stMain button[kind="primaryFormSubmit"], html body .stApp.stApp.stApp [data-baseweb="popover"] button[kind="primary"] {
+  background: #FFFFFF !important; background-image: none !important; border: 1px solid #FFFFFF !important; color: #000000 !important; box-shadow: none !important; }
+html body @P .stMain button[kind="primary"] *, html body @P .stMain button[kind="primaryFormSubmit"] * { color: #000000 !important; -webkit-text-fill-color: #000000 !important; }
+html body @P .stMain button[kind="primary"]:hover, html body @P .stMain button[kind="primaryFormSubmit"]:hover { background: #E4E4E7 !important; border-color: #E4E4E7 !important; }
+html body @P .stMain button[kind="primary"]:disabled { background: #2A2A2E !important; border-color: #2A2A2E !important; }
+html body @P .stMain button[kind="primary"]:disabled * { color: #7A7A82 !important; -webkit-text-fill-color: #7A7A82 !important; }
+/* page and surfaces: true black */
+html, html body { background: #000000 !important; }
+html body @P, html body @P [data-testid="stAppViewContainer"], html body @P .stMain { background: #000000 !important; }

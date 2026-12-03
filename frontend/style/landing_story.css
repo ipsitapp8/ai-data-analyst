@@ -1,21 +1,21 @@
 /* Landing page story (loaded last, only on the signed-out landing: every rule hangs off .lm-scope).
    Same system as the app: navy-black page, Inter body, indigo accent, mono chapter labels. The hero and chapter headlines use
    a large serif with a white-to-grey fade, like resend.com; the particle scene and the scroll animations are untouched. */
-html body { background: #0B0C14 !important; }
+html body { background: #000000 !important; }
 .stApp:has(.lm-scope) {
-  --lm-ink: #FFFFFF; --lm-ink-2: #A5AEC4; --lm-ink-3: #7B849D;
-  --lm-line: rgba(255,255,255,.08); --lm-line-2: rgba(255,255,255,.14); --lm-panel: rgba(255,255,255,.03); --lm-card: #11121C;
-  --lm-amber: #A5ABF5; --lm-amber-hi: #C3C8FA; --lm-amber-soft: rgba(91,99,211,.18);
+  --lm-ink: #FFFFFF; --lm-ink-2: #B4B4BC; --lm-ink-3: #7A7A82;
+  --lm-line: rgba(255,255,255,.08); --lm-line-2: rgba(255,255,255,.14); --lm-panel: rgba(255,255,255,.03); --lm-card: #0B0B0C;
+  --lm-amber: #E4E4E7; --lm-amber-hi: #FFFFFF; --lm-amber-soft: rgba(255,255,255,.18);
   --lm-mono: "Geist Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
 }
 /* hero headline: large serif, fading from white to grey */
 .stApp:has(.lm-scope) .lp-title { background: linear-gradient(180deg, #fff 30%, rgba(255,255,255,.55) 100%) !important; -webkit-background-clip: text !important; background-clip: text !important; -webkit-text-fill-color: transparent !important; }
 .stApp:has(.lm-scope) .lp-title .l1 { -webkit-text-fill-color: var(--lm-ink-3) !important; background: none !important; }
-.stApp:has(.lm-scope) .lp-title .grad { -webkit-text-fill-color: #C3C8FA !important; color: #C3C8FA !important; }
-.stApp:has(.lm-scope) .lp-btn.dark, .stApp:has(.lm-scope) a.lp-pill { background: #5B63D3 !important; color: #fff !important; border: 1px solid rgba(255,255,255,.2) !important; border-radius: 999px !important; box-shadow: none !important; }
+.stApp:has(.lm-scope) .lp-title .grad { -webkit-text-fill-color: #FFFFFF !important; color: #FFFFFF !important; }
+.stApp:has(.lm-scope) .lp-btn.dark, .stApp:has(.lm-scope) a.lp-pill { background: #FFFFFF !important; color: #fff !important; border: 1px solid rgba(255,255,255,.2) !important; border-radius: 999px !important; box-shadow: none !important; }
 .stApp:has(.lm-scope) .lp-btn.light { background: rgba(255,255,255,.05) !important; color: #fff !important; border: 1px solid var(--lm-line-2) !important; border-radius: 999px !important; box-shadow: none !important; }
-.stApp:has(.lm-scope) .lp-panel { background: #11121C !important; border-radius: 12px !important; }
-.stApp:has(.lm-scope) .lp-panel.on { border-color: rgba(91,99,211,.8) !important; box-shadow: 0 0 40px rgba(91,99,211,.2) !important; }
+.stApp:has(.lm-scope) .lp-panel { background: #0B0B0C !important; border-radius: 12px !important; }
+.stApp:has(.lm-scope) .lp-panel.on { border-color: rgba(255,255,255,.8) !important; box-shadow: 0 0 40px rgba(255,255,255,.2) !important; }
 
 /* the story */
 .stApp:has(.lm-scope) .st-story { max-width: 1120px; margin: 0 auto; padding: 14vh 24px 4vh; }
@@ -25,11 +25,11 @@ html body { background: #0B0C14 !important; }
 .stApp:has(.lm-scope) .st-ch:nth-of-type(even) { direction: rtl; }
 .stApp:has(.lm-scope) .st-ch:nth-of-type(even) > * { direction: ltr; }
 .stApp:has(.lm-scope) .st-no { display: flex; align-items: center; gap: 12px; font: 500 12px/1 var(--lm-mono); letter-spacing: .08em; color: var(--lm-ink-3); }
-.stApp:has(.lm-scope) .st-no i { width: 28px; height: 1px; background: #5B63D3; }
+.stApp:has(.lm-scope) .st-no i { width: 28px; height: 1px; background: #FFFFFF; }
 .stApp:has(.lm-scope) .st-ch h3 { font: 500 clamp(2rem, 3.3vw, 3rem)/1.06 "Newsreader", Georgia, serif !important; letter-spacing: -.03em !important; color: #fff !important; margin: 18px 0 16px !important;
   background: linear-gradient(180deg, #fff 40%, rgba(255,255,255,.6) 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .stApp:has(.lm-scope) .st-ch p { font: 400 17px/1.65 Inter, system-ui, sans-serif !important; color: var(--lm-ink-2) !important; max-width: 44ch; margin: 0 !important; }
-.stApp:has(.lm-scope) .st-vis { border: 1px solid var(--lm-line); border-radius: 18px; background: linear-gradient(180deg, #11121C, #0D0E17); padding: 32px; min-height: 280px; display: flex; flex-direction: column; gap: 14px; align-items: stretch; justify-content: center;
+.stApp:has(.lm-scope) .st-vis { border: 1px solid var(--lm-line); border-radius: 18px; background: linear-gradient(180deg, #0B0B0C, #050506); padding: 32px; min-height: 280px; display: flex; flex-direction: column; gap: 14px; align-items: stretch; justify-content: center;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 40px 90px rgba(0,0,0,.45); }
 .stApp:has(.lm-scope) .st-vis.lm-in .vis *, .stApp:has(.lm-scope) .st-vis .vis * { animation-play-state: running; }
 .stApp:has(.lm-scope) .st-vis .vis { width: 100%; }
@@ -55,8 +55,8 @@ html body { background: #0B0C14 !important; }
 .stApp:has(.lm-scope) .v-rcpt em { min-width: 84px; font-style: normal; color: var(--lm-ink-3); }
 
 /* the demo pictures keep the product accent, not amber */
-.stApp:has(.lm-scope) .v-type .q { border-color: rgba(91,99,211,.55) !important; background: rgba(91,99,211,.14) !important; }
-.stApp:has(.lm-scope) .v-type .a u { background: #A5ABF5 !important; }
+.stApp:has(.lm-scope) .v-type .q { border-color: rgba(255,255,255,.55) !important; background: rgba(255,255,255,.14) !important; }
+.stApp:has(.lm-scope) .v-type .a u { background: #E4E4E7 !important; }
 
 @media (max-width: 860px) {
   .stApp:has(.lm-scope) .st-ch { grid-template-columns: 1fr; gap: 28px; padding: 8vh 0; }
@@ -67,9 +67,15 @@ html body { background: #0B0C14 !important; }
 .stApp:has(.lm-scope) .st-vis .vis { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
 .stApp:has(.lm-scope) .st-story { position: relative; isolation: isolate; }
 .stApp:has(.lm-scope) .st-story::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 100vw; transform: translateX(-50%); z-index: -1;
-  background: linear-gradient(180deg, rgba(11,12,20,0) 0, rgba(11,12,20,.86) 16vh, rgba(11,12,20,.92) 100%); }
+  background: linear-gradient(180deg, rgba(0,0,0,0) 0, rgba(0,0,0,.86) 16vh, rgba(0,0,0,.92) 100%); }
 .stApp:has(.lm-scope) .lp-aurora { opacity: .55; }
 .stApp:has(.lm-scope) .st-story { z-index: 50; }
 .stApp:has(.lm-scope) .lp-nav { z-index: 200 !important; }
 .stApp:has(.lm-scope) .st-vis .v-code { display: flex; flex-direction: column; gap: 8px; }
 .stApp:has(.lm-scope) .st-vis .v-code .run, .stApp:has(.lm-scope) .st-vis .v-code .done { position: static !important; inset: auto !important; transform: none !important; margin-top: 4px; }
+
+/* pure black landing */
+html body, html { background: #000000 !important; }
+.stApp:has(.lm-scope) .lp-aurora { display: none !important; }
+.stApp:has(.lm-scope) .lp-btn.dark, .stApp:has(.lm-scope) a.lp-pill { background: #FFFFFF !important; color: #000000 !important; border: 1px solid #FFFFFF !important; }
+.stApp:has(.lm-scope) .lp-btn.dark .arr { color: #000 !important; }
