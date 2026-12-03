@@ -1112,6 +1112,7 @@ def _render_workspace_switcher() -> None:
         active_c = st.session_state.get("active_community_id", c_ids[0])
         if active_c not in c_ids:
             active_c = c_ids[0]
+        html('<div class="tn-lbl">Workspace</div>')
         c_idx = st.selectbox(
             "Community", range(len(c_ids)), index=c_ids.index(active_c),
             format_func=lambda i: c_labels[c_ids[i]], key="ws_community_select",
@@ -1130,6 +1131,7 @@ def _render_workspace_switcher() -> None:
         active_t = st.session_state.get("active_team_id")
         if active_t not in t_ids:
             active_t = t_ids[0]
+        html('<div class="tn-lbl">Team</div>')
         t_idx = st.selectbox(
             "Team", range(len(t_ids)), index=t_ids.index(active_t),
             format_func=lambda i: t_labels[t_ids[i]], key="ws_team_select",
@@ -1258,14 +1260,15 @@ def render_sidebar(current: str) -> None:
 
     with st.container(key="topnav", horizontal=True, vertical_alignment="center"):
         html(f'<div class="tn-brand"><div class="tn-logo">{_LOGO_MARK}</div>Silt</div>')
-        _item("home")
-        _item("overview")
-        for gid, gname, keys in NAV_GROUPS:
-            on = current in keys
-            with st.container(key=f"tn_on_{gid}" if on else f"tn_{gid}"):
-                with st.popover(gname):
-                    for k in keys:
-                        _item(k, full=True)
+        with st.container(key="tn_pill", horizontal=True, vertical_alignment="center"):
+            _item("home")
+            _item("overview")
+            for gid, gname, keys in NAV_GROUPS:
+                on = current in keys
+                with st.container(key=f"tn_on_{gid}" if on else f"tn_{gid}"):
+                    with st.popover(gname):
+                        for k in keys:
+                            _item(k, full=True)
         _account_menu()
 
 
