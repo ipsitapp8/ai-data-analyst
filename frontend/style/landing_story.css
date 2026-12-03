@@ -112,3 +112,24 @@ html body .stApp:has(.lp-blobs) .st-key-auth_card [data-baseweb="tab-highlight"]
 .stApp:has(.lp-blobs) .lp-login-pad, .stApp:has(.lp-blobs) .lp-nav, .stApp:has(.lp-blobs) .lp-nav::before, .stApp:has(.lp-blobs) .lp-nav::after { background: transparent !important; background-image: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; border: 0 !important; }
 html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tablist"] * { border-color: rgba(255,255,255,.14) !important; }
 html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tab"][aria-selected="true"]::after, html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tab"][aria-selected="true"]::before { background: #FFFFFF !important; }
+
+/* ===== sign-in page: a perspective tunnel with beams flying at the card (gold, electric blue, white) ===== */
+.stApp:has(.lp-blobs) .lp-blobs { display: none !important; }
+.stApp:has(.lp-blobs) .lp-tunnel { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: radial-gradient(60% 55% at 50% 50%, #0a0a0b, #000 75%); }
+.stApp:has(.lp-blobs) .tn-spokes { position: absolute; inset: -20%; background: repeating-conic-gradient(from 0deg at 50% 50%, rgba(255,255,255,.13) 0 .35deg, transparent .35deg 7.5deg);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 0, transparent 14%, #000 55%, transparent 92%); mask-image: radial-gradient(circle at 50% 50%, transparent 0, transparent 14%, #000 55%, transparent 92%); }
+.stApp:has(.lp-blobs) .tn-frame { position: absolute; left: 50%; top: 50%; width: 56vmin; height: 42vmin; border: 1px solid rgba(255,255,255,.16); border-radius: 3px; transform: translate(-50%,-50%) scale(.3); opacity: 0; animation: tn-zoom 12s linear infinite; }
+.stApp:has(.lp-blobs) .tn-frame:nth-of-type(3) { animation-delay: -3s; } .stApp:has(.lp-blobs) .tn-frame:nth-of-type(4) { animation-delay: -6s; } .stApp:has(.lp-blobs) .tn-frame:nth-of-type(5) { animation-delay: -9s; }
+@keyframes tn-zoom { 0% { transform: translate(-50%,-50%) scale(.25); opacity: 0; } 15% { opacity: .9; } 100% { transform: translate(-50%,-50%) scale(3.2); opacity: 0; } }
+.stApp:has(.lp-blobs) .tn-beam { position: absolute; left: 50%; top: 50%; width: 26px; height: 190px; border-radius: 3px; opacity: 0; animation: tn-fly var(--t, 6s) cubic-bezier(.4,0,.8,1) infinite; animation-delay: var(--d, 0s); }
+@keyframes tn-fly { 0% { opacity: 0; transform: rotate(var(--a)) translateY(-62vmin) scaleY(1.7); } 15% { opacity: .95; } 75% { opacity: .75; } 100% { opacity: 0; transform: rotate(var(--a)) translateY(-17vmin) scaleY(.5); } }
+.stApp:has(.lp-blobs) .tb1 { --a: -78deg; --d: 0s; --t: 6.2s; background: linear-gradient(#FFB020, #ff7a00); }
+.stApp:has(.lp-blobs) .tb2 { --a: -14deg; --d: -2.1s; --t: 5.6s; background: linear-gradient(#54A8FF, #2a6bff); }
+.stApp:has(.lp-blobs) .tb3 { --a: 96deg; --d: -3.4s; --t: 6.8s; background: linear-gradient(#ffe29a, #FFB020); }
+.stApp:has(.lp-blobs) .tb4 { --a: 168deg; --d: -1.2s; --t: 5.9s; background: linear-gradient(#9fd0ff, #54A8FF); }
+.stApp:has(.lp-blobs) .tb5 { --a: 44deg; --d: -4.6s; --t: 7.2s; width: 14px; background: linear-gradient(#ffffff, #b9b9c4); }
+.stApp:has(.lp-blobs) .tb6 { --a: -130deg; --d: -5.3s; --t: 6.4s; width: 18px; background: linear-gradient(#FFB020, #c96a00); }
+.stApp:has(.lp-blobs) .tn-vignette { position: absolute; inset: 0; background: radial-gradient(70% 65% at 50% 50%, transparent 40%, #000 100%); }
+.stApp:has(.lp-blobs) .st-key-auth_card { position: relative; z-index: 5; }
+.stApp:has(.lp-blobs) .lp-chip, .stApp:has(.lp-blobs) .lp-nav { z-index: 6; }
+@media (prefers-reduced-motion: reduce) { .stApp:has(.lp-blobs) .tn-frame, .stApp:has(.lp-blobs) .tn-beam { animation: none; opacity: .45; } }
