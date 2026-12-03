@@ -19,7 +19,8 @@ import os
 import re
 import uuid
 
-from app import fastpath, runtime, verification
+from app import fastpath, recheck, runtime, verification
+from app import metric_engine as me
 from app.agents.state import AgentState, update_stage
 from app.database import SessionLocal
 from app.models import Question
@@ -123,7 +124,7 @@ def _number(value) -> bool:
 def draft_from_steps(step_results: list[dict]) -> dict:
     """A dashboard draft built from computed step results by fixed rules: single numbers become KPI cards, lists of
     records become tables, the charts the steps drew are kept, and the narrative only restates those numbers."""
-    kpis, charts, sentences, tables = [], [], [], 0
+    kpis, charts, sentences, tables, raw = [], [], [], 0, {}
     for step in (r for r in step_results if r.get("success")):
         index, description = step["step_index"], str(step.get("description") or f"Step {step['step_index'] + 1}")
         for path in step.get("chart_paths") or []:
@@ -143,6 +144,7 @@ def draft_from_steps(step_results: list[dict]) -> dict:
                 if len(kpis) < _MAX_KPIS:
                     kpis.append({"label": _words(key)[:200], "value": shown, "source_step_index": index,
                                  "element_id": uuid.uuid4().hex})
+                    raw[kpis[-1]["element_id"]] = float(value)    # unrounded: what the figure is recomputed against
             elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value) and tables < _MAX_TABLES:
                 header = list(dict.fromkeys(k for v in value[:_MAX_TABLE_ROWS] for k in v))[:8]
                 charts.append(_chart(_words(key)[:120], _table(_words(key), [_words(h) for h in header],
@@ -152,7 +154,73 @@ def draft_from_steps(step_results: list[dict]) -> dict:
                          "computed; see the tables, charts and steps") + ".")
     narrative = " ".join(sentences) or "No step produced a result that can be summarised."
     return {"kpis": kpis, "charts": charts, "narrative": narrative[:_MAX_NARRATIVE],
-            "narrative_element_id": uuid.uuid4().hex}
+            "narrative_element_id": uuid.uuid4().hex, "raw_values": raw}
+
+
+def frame_of(csv_path: str):
+    """The dataset as the reference computations read it, or None when the file cannot be read."""
+    try:
+        return me.load_frame(csv_path)
+    except Exception:  # noqa: BLE001 - an unreadable file means "not recomputed", never a crash
+        logger.exception("The dataset could not be read for independent recomputation")
+        return None
+
+
+def step_ledger(plan: list[dict], results: list[dict], error: BaseException | None, rule_based: set[int] | None = None) -> list[dict]:
+    """One entry per planned step: computed (and by what), failed (with the last error), or not run (and why).
+    The three are different facts: a step never attempted is not a step that failed."""
+    by_index = {r.get("step_index"): r for r in results}
+    why = reason(error) if error is not None else "The step was not attempted."
+    out = []
+    for i, step in enumerate(plan):
+        done = by_index.get(i)
+        entry = {"step_index": i, "description": str(step.get("description") or f"Step {i + 1}")[:200]}
+        if done is not None and done.get("success"):
+            source = "rule_based" if i in (rule_based or ()) else "model_code"
+            out.append({**entry, "status": verification.COMPUTED, "reason": "", "source": source})
+        elif done is not None:
+            last = str(done.get("stderr") or "").strip().splitlines()[-1:] or ["no error text was captured"]
+            out.append({**entry, "status": verification.FAILED_STEP, "source": "model_code",
+                        "reason": f"The step's code failed after {done.get('attempts', 1)} attempt(s): {last[0][:200]}"})
+        else:
+            out.append({**entry, "status": verification.NOT_RUN_STEP, "source": "none",
+                        "reason": f"no AI model was available to write this step's code, and Silt's built-in engine "
+                                  f"could not answer it on its own. {why}"})
+    return out
+
+
+def rule_fill(state: AgentState, ledger_gaps: list[dict]) -> list[dict]:
+    """Run each planned step that was never computed through the rule-based analyst (pandas and the statistics engine,
+    no model). A step it answers becomes a computed step with its own execution record; one it cannot answer stays
+    reported as not computed, never dropped and never guessed."""
+    from app.agents.deterministic import _record_step
+
+    filled = []
+    for gap in ledger_gaps:
+        plan_step = state["plan"][gap["step_index"]]
+        answer = None
+        for asked in (plan_step.get("description"), plan_step.get("goal")):
+            answer = rule_answer(str(asked), state["csv_path"]) if asked else None
+            if answer is not None:
+                break
+        if answer is None:
+            continue
+        prose, tables = _plain(answer.get("answer", ""))
+        calls = [c for c in answer["calls"] if c.get("status") == "ok"]
+        tools = ", ".join(dict.fromkeys(str(c.get("tool")) for c in calls))
+        result: dict = {"tools": [{"tool": c.get("tool"), "args": c.get("args"), "result": c.get("result")} for c in calls]}
+        for title, header, rows in tables:
+            result[title] = [{h: row[i] if i < len(row) else "" for i, h in enumerate(header)} for row in rows[:_MAX_TABLE_ROWS]]
+        formula = f"rule-based analyst: {tools}"
+        log_id = _record_step(
+            state["question_id"], str(plan_step.get("description"))[:200], "Computed without an AI model",
+            f"# Rule-based analyst (no AI model was used and no generated code ran).\n# tools: {tools}", result, formula,
+            {"columns": [], "rows": []}, reasoning="No AI model could be reached, so the rule-based analyst answered this step.")
+        filled.append({"step_index": gap["step_index"], "description": str(plan_step.get("description")), "code": "",
+                       "stdout": "", "stderr": "", "result": result, "chart_paths": [], "success": True,
+                       "reasoning": prose[:400], "attempts": 1, "execution_log_id": log_id, "formula_explanation": formula,
+                       "source": "rule_based"})
+    return filled
 
 
 # ------------------------------------------------------ rule-based analyst --
@@ -262,21 +330,43 @@ def _publish(state: AgentState, error: BaseException, out: dict) -> dict:
     return {"dashboard": dashboard, "evidence": records}
 
 
-def _publish_steps(state: AgentState, error: BaseException, steps_done: list[dict], detail: str) -> dict:
+def _publish_steps(state: AgentState, error: BaseException, steps_done: list[dict], detail: str,
+                   reviewed: bool = True, rule_based: set[int] | None = None) -> dict:
+    """Publish the steps that were computed, with every claim checked on its own and the plan's completeness recorded
+    separately. A KPI the dataset confirms is verified whatever happened to the provider or to the other steps; the
+    analysis as a whole is complete only when every planned step was computed."""
     from app.agents.dashboard import dataset_evidence_for, publish_dashboard, steps_index
 
     question_id = state["question_id"]
     draft = draft_from_steps(steps_done)
     dataset_ev = dataset_evidence_for(question_id)
+    structured = recheck.structured_for(draft["kpis"], frame_of(state["csv_path"]), draft["raw_values"])
     records = verification.build_evidence(
         kpis=draft["kpis"], charts=draft["charts"], narrative=draft["narrative"],
         narrative_element_id=draft["narrative_element_id"], steps=steps_index(steps_done), critic=None,
-        dataset=dataset_ev, question_text=described(state, steps_done))
+        dataset=dataset_ev, question_text=described(state, steps_done), structured=structured, templated_narrative=True)
+    for record in records:
+        if record["claim_type"] == "narrative":
+            record["metric"] = {"source": "fixed_template", "ai_narrative": "unavailable", "reason": reason(error)}
+    known = {r.get("step_index"): r for r in state.get("step_results") or []}
+    known.update({r["step_index"]: r for r in steps_done})
+    ledger = step_ledger(state.get("plan") or [], list(known.values()), error, rule_based)
+    completeness = verification.analysis_completeness_record(ledger)
+    if completeness:
+        records.append(completeness)
+    figures = [r for r in records if r["claim_type"] in ("kpi", "chart")]
+    missing = [e for e in ledger if e["status"] != verification.COMPUTED]
+    # The overall verdict speaks for the whole analysis: with a planned step missing it is never anything but
+    # unverified, however many figures were confirmed. Each figure keeps its own status (and its own mark on the card).
+    sound = reviewed and not missing and any(r["status"] != verification.UNVERIFIED for r in figures)
     message = notice(error, detail)
+    if missing:
+        message += (f" Incomplete: {len(ledger) - len(missing)} of {len(ledger)} planned steps were computed. Not computed: "
+                    + "; ".join(f"step {e['step_index'] + 1} ({e['description'][:60]}) - {e['reason']}" for e in missing[:8]))
     dashboard = publish_dashboard(
         question_id=question_id, kpis=draft["kpis"], charts=draft["charts"], narrative=draft["narrative"],
         narrative_element_id=draft["narrative_element_id"], steps=steps_index(steps_done), records=records,
-        dataset_ev=dataset_ev, base_state="UNVERIFIED", verification_summary=message,
+        dataset_ev=dataset_ev, base_state="VERIFIED_WITH_CAVEATS" if sound else "UNVERIFIED", verification_summary=message,
         critic_note="Built from computed step results; no AI narration.")
     announce(message, "computed_steps")
     return {"dashboard": dashboard, "evidence": records}
@@ -298,13 +388,20 @@ def offline_node(state: AgentState) -> dict:
     if earlier:
         return _publish_steps(state, error, earlier,
                               "These results are from the first analysis attempt, which did not pass review; it could "
-                              "not be redone. Treat them as unverified.")
+                              "not be redone. Treat them as unverified.", reviewed=False)
     answer = rule_answer(state["question_text"], state["csv_path"])
     if answer is not None:
         return _publish(state, error, answer)
     done = [r for r in state.get("step_results") or [] if r.get("success")]
-    if done:
-        return _publish_steps(state, error, done,
-                              f"Only {len(done)} of {len(state.get('plan') or [])} planned steps were computed, so "
-                              "this analysis is incomplete and unverified.")
+    plan = state.get("plan") or []
+    attempted = {r.get("step_index") for r in state.get("step_results") or []}
+    gaps = [e for e in step_ledger(plan, state.get("step_results") or [], error) if e["step_index"] not in attempted]
+    filled = rule_fill(state, gaps) if gaps else []
+    if done or filled:
+        everything = sorted(done + filled, key=lambda r: r["step_index"])
+        return _publish_steps(
+            state, error, everything,
+            "Every figure below was computed from your data."
+            + (f" {len(filled)} step(s) were computed by Silt's built-in engine without a model." if filled else ""),
+            rule_based={r["step_index"] for r in filled})
     raise error  # nothing could be computed without a model: report the provider failure

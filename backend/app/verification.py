@@ -219,7 +219,7 @@ def _recomputation_check(display: str, numeric: bool, critic: dict | None, struc
         engine, ref = structured.get("engine_value"), structured.get("reference_value")
         if engine is None or ref is None:
             return check(name, True, NOT_RUN, "no_value", "One of the two computations returned no value."), None
-        if not math.isclose(engine, ref, rel_tol=1e-9, abs_tol=1e-9):
+        if not math.isclose(engine, ref, rel_tol=1e-9, abs_tol=float(structured.get("tolerance") or 1e-9)):
             return check(name, True, FAIL, "recomputation_mismatch",
                          f"Engine computed {engine!r}; the independent reference computed {ref!r}."), repr(ref)
         if numeric and not number_matches(display, [ref])[0]:
@@ -313,6 +313,8 @@ def verify_kpi(kpi: dict, steps: dict[int, dict], critic: dict | None, dataset: 
     if inv is not None:
         checks.append(inv)
 
+    if structured and structured.get("limitation"):
+        limitations.append(str(structured["limitation"]))
     statistical = _statistical_validity(dataset, limitations)
     status, reasons = decide_status(checks, limitations)
     return {
@@ -416,14 +418,63 @@ def verify_chart(chart: dict, steps: dict[int, dict], dataset: dict, determinist
 
 def build_evidence(*, kpis: list[dict], charts: list[dict], narrative: str, narrative_element_id: str | None,
                    steps: dict[int, dict], critic: dict | None, dataset: dict, question_text: str = "",
-                   structured: dict[str, dict] | None = None, deterministic: bool = False) -> list[dict]:
-    """Evidence for every element of a dashboard. Pure: no I/O."""
+                   structured: dict[str, dict] | None = None, deterministic: bool = False,
+                   templated_narrative: bool = False) -> list[dict]:
+    """Evidence for every element of a dashboard. Pure: no I/O.
+
+    `templated_narrative`: the text restates computed figures by a fixed template (no AI wrote it), so there is no
+    reviewer to wait for; its numbers are still each checked against the computed results."""
     structured = structured or {}
     records = [verify_kpi(k, steps, critic, dataset, structured.get(k.get("element_id"))) for k in kpis]
     records += [verify_chart(c, steps, dataset, deterministic) for c in charts]
     records.append(verify_narrative(narrative, narrative_element_id, kpis, steps, critic, dataset,
-                                    question_text, deterministic))
+                                    question_text, deterministic or templated_narrative))
     return records
+
+
+# ------------------------------------------------------ analysis completeness --
+# Whether each planned step was computed is a fact about the analysis as a whole. It is a record of its own and never
+# folded into a figure's status: a KPI the data confirms stays verified when other steps are missing, and an analysis with
+# missing steps is never complete however many of its figures are verified.
+
+COMPUTED, FAILED_STEP, NOT_RUN_STEP = "computed", "failed", "not_run"
+
+
+def analysis_completeness_record(steps: list[dict]) -> dict | None:
+    """One evidence record for the plan: `steps` is [{step_index, description, status: computed|failed|not_run,
+    reason, source}], one per planned step. None when the run had no plan."""
+    if not steps:
+        return None
+    computed = [s for s in steps if s["status"] == COMPUTED]
+    failed = [s for s in steps if s["status"] == FAILED_STEP]
+    missing = [s for s in steps if s["status"] != COMPUTED]
+    if not missing:
+        chk = check("planned_steps_computed", True, PASS, "", f"All {len(steps)} planned steps were computed.")
+    else:
+        detail = "; ".join(f"step {s['step_index'] + 1} ({str(s['description'])[:60]}): {s['reason']}" for s in missing)[:900]
+        chk = check("planned_steps_computed", True, FAIL if failed else NOT_RUN,
+                    "step_failed" if failed else "steps_not_computed",
+                    f"{len(computed)} of {len(steps)} planned steps were computed. Not computed: {detail}")
+    status, reasons = decide_status([chk], [])
+    metric = {"planned": len(steps), "computed": len(computed), "complete": not missing, "steps": steps,
+              "missing": [{"step_index": s["step_index"], "description": s["description"], "status": s["status"],
+                           "reason": s["reason"]} for s in missing]}
+    return {"claim_id": uuid.uuid4().hex, "claim_type": "analysis_completeness", "element_id": None,
+            "claim_text": f"Planned steps: {len(computed)} of {len(steps)} computed", "original_value": None,
+            "recomputed_value": None, "metric": metric, "execution_log_id": None, "artifact_refs": [], "checks": [chk],
+            "limitations": [], "status": status, "reasons": reasons,
+            "validity": {"mathematical": "not_applicable", "statistical": "not_assessed", "causal": "not_applicable"}}
+
+
+def summarize_by_type(records: list[dict]) -> dict[str, dict]:
+    """Status counts per kind of claim (kpi, chart, narrative, analysis_completeness, completeness), so the figures, the
+    charts, the narrative and the analysis as a whole are each reported on their own."""
+    out: dict[str, dict] = {}
+    for r in records:
+        row = out.setdefault(r["claim_type"], {"claims": 0, VERIFIED: 0, CAVEATS: 0, UNVERIFIED: 0})
+        row["claims"] += 1
+        row[r["status"]] = row.get(r["status"], 0) + 1
+    return out
 
 
 def has_required_failure(records: list[dict]) -> bool:

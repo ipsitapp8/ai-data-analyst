@@ -17,7 +17,7 @@ import json
 import os
 import uuid
 
-from app import config, memory, provenance, runtime, verification
+from app import config, dashboard_requests, memory, provenance, recheck, runtime, verification
 from app.agents import llm_client, offline, prompts
 from app.agents.state import AgentState, update_stage
 from app.database import SessionLocal
@@ -112,6 +112,9 @@ Critic verdict: {state.get('critic_verdict')}
 Critic summary: {state.get('critic_summary')}
 Critic issues: {state.get('critic_issues')}
 """
+    if dashboard_requests.wants_charts(state["question_text"]):
+        user_content += ("\nThe charts the question names are drawn by the system directly from the data and added "
+                         "after you; do not describe a chart's values that are not in the step results.\n")
     try:
         output = llm_client.call_tool(
             system=prompts.DASHBOARD_SYSTEM,
@@ -159,13 +162,31 @@ def verify_node(state: AgentState) -> dict:
     update_stage(question_id, "verifying", "Checking every figure against the computed results")
     draft = state["draft"]
     dataset_ev = dataset_evidence_for(question_id)
+    unavailable = state.get("ai_unavailable")
+    critic = critic_info(state)
+    # No writer, but the figures do not need one: each is repeated from the dataset itself where its label names a
+    # calculation, and the restated text is a fixed template (its numbers are still checked against the results).
+    structured = None
+    if unavailable:
+        structured = recheck.structured_for(
+            draft["kpis"], offline.frame_of(state["csv_path"]), draft.get("raw_values"),
+            keep_unrecognised=not (critic and critic.get("ran")))
     records = verification.build_evidence(
         kpis=draft["kpis"], charts=draft["charts"], narrative=draft["narrative"],
         narrative_element_id=draft["narrative_element_id"], steps=steps_index(state["step_results"]),
-        critic=critic_info(state), dataset=dataset_ev,
-        question_text=(offline.described(state, state["step_results"]) if state.get("ai_unavailable")
-                       else state["question_text"]),
+        critic=critic, dataset=dataset_ev,
+        question_text=(offline.described(state, state["step_results"]) if unavailable else state["question_text"]),
+        structured=structured, templated_narrative=bool(unavailable),
     )
+    if unavailable:
+        for record in records:
+            if record["claim_type"] == "narrative":
+                record["metric"] = {"source": "fixed_template", "ai_narrative": "unavailable",
+                                    "reason": offline.reason(unavailable)}
+        ledger = offline.step_ledger(state.get("plan") or [], state["step_results"], unavailable)
+        completeness = verification.analysis_completeness_record(ledger)
+        if completeness:
+            records.append(completeness)
     failed = verification.has_required_failure(records)
     runtime.record_event("verification", "evidence", {**verification.summarize(records), "required_failure": failed})
     return {"evidence": records, "dataset_evidence": dataset_ev, "verification_failed": failed,
@@ -187,7 +208,21 @@ def publish_dashboard(*, question_id: int, kpis: list[dict], charts: list[dict],
                       dataset_ev: dict, base_state: str, verification_summary: str,
                       critic_review_id: int | None = None, critic_note: str = "") -> dict:
     """Write the dashboard, its audit trail and its evidence. The single place
-    anything becomes visible to a user, shared by every route."""
+    anything becomes visible to a user, shared by every route.
+
+    The charts the question asked for by name are put on here, for every route (app/dashboard_requests.py):
+    each is drawn from the data and checked independently, and one the data cannot support is listed as missing,
+    so the dashboard is never published as complete without it."""
+    question_text, frame = dashboard_requests.frame_for(question_id)
+    if dashboard_requests.wants_charts(question_text):
+        charts, records, chart_requests, missing = dashboard_requests.reconcile(question_text, frame, charts,
+                                                                              records, dataset_ev)
+        if chart_requests and frame is None:
+            missing = "Dashboard incomplete: the dataset file could not be read, so the requested charts were not drawn."
+        if missing:
+            verification_summary = (missing + "\n\n" + (verification_summary or "")).strip()
+    else:
+        chart_requests = []
     verdict_state = verification.combine_verdict(base_state, records)
     verified = verdict_state != "UNVERIFIED"
     evidence_by_element = {r["element_id"]: r["status"] for r in records if r.get("element_id")}
@@ -201,6 +236,7 @@ def publish_dashboard(*, question_id: int, kpis: list[dict], charts: list[dict],
         dash_row = Dashboard(
             team_id=team_id, question_id=question_id, kpis_json=kpis, charts_json=charts, narrative=narrative,
             verified=verified, verdict_state=verdict_state, verification_summary=verification_summary,
+            chart_requests_json=chart_requests,
         )
         db.add(dash_row)
         db.commit()
@@ -219,7 +255,9 @@ def publish_dashboard(*, question_id: int, kpis: list[dict], charts: list[dict],
             record_audit_entry(
                 db, question_id, element_label=f"Chart: {chart['title']}", element_type="chart",
                 element_id=chart["element_id"],
-                reasoning=f"Generated by step {chart.get('step_index')}. {critic_note}".strip(),
+                reasoning=(f"Requested in the question ('{chart.get('requested', '')[:160]}'); drawn by Silt from the "
+                       f"dataset rows and recomputed independently." if chart.get("source") == "requested" else
+                       f"Generated by step {chart.get('step_index')}. {critic_note}".strip()),
                 execution_log_id=(steps.get(chart.get("step_index")) or {}).get("execution_log_id"),
                 critic_review_id=critic_review_id, team_id=team_id,
             )
@@ -238,7 +276,8 @@ def publish_dashboard(*, question_id: int, kpis: list[dict], charts: list[dict],
 
     update_stage(question_id, "done", "Dashboard ready")
     return {"id": dashboard_id, "kpis": kpis, "charts": charts, "narrative": narrative, "verified": verified,
-            "verdict_state": verdict_state, "verification_summary": verification_summary, "evidence": summary}
+            "verdict_state": verdict_state, "verification_summary": verification_summary, "evidence": summary,
+            "chart_requests": chart_requests, "completeness": dashboard_requests.completeness(chart_requests)}
 
 
 def publish_node(state: AgentState) -> dict:
