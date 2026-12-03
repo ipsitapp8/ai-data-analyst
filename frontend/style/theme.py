@@ -38,7 +38,7 @@ ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 # Chart data gets real, distinct color even though the UI chrome around it
 # stays flat and neutral -- that split is normal (Excel, Grafana, Tableau all
 # do it): plain chrome, legible/vivid data encoding.
-CHART_COLORWAY = ["#F5F5F7", "#7A82F0", "#A1A1AA", "#4CC9F0", "#F4B942", "#EF6F6C"]
+CHART_COLORWAY = ["#5B9DFF", "#F5A524", "#34D399", "#F87171", "#A78BFA", "#22D3EE"]
 ACCENT = "#FFFFFF"      # white -- the one interactive/brand UI colour on the pure-black skin
 ACCENT_2 = "#A1A1AA"    # grey -- in-progress/secondary state
 
@@ -505,7 +505,7 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
 # The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
-DASHBOARD_PRO_COLORWAY = ["#FFB020", "#54A8FF", "#F5F5F7", "#A1A1AA", "#EF6F6C", "#5FD0A0"]
+DASHBOARD_PRO_COLORWAY = ["#5B9DFF", "#F5A524", "#34D399", "#F87171", "#A78BFA", "#22D3EE"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",

@@ -1066,7 +1066,7 @@ def test_restyling_in_chart_studio_keeps_the_user_s_palette(api, ws):
     assert (colour if isinstance(colour, str) else colour[0]) == cs.rgba(first, cs.DEFAULT_STYLE["opacity"])
     saved = api.get(f"/api/questions/{out['question_id']}/dashboard", headers=ws["h"]).json()["view_overrides"]
     assert [v["chart_type"] for v in saved.values()] == ["hbar"], "the choice is saved for the team as before"
-    assert theme.CHART_COLORWAY[0] == "#F5F5F7", "other pages' chart colours are the product indigo"
+    assert theme.CHART_COLORWAY[0] == "#5B9DFF", "other pages' chart colours are the product indigo"
 
 
 def test_chart_helpers_keep_their_default_colours_unless_given_a_colorway():

@@ -8,7 +8,7 @@ import streamlit as st
 
 from api_client import ApiError, list_datasets, list_questions
 from auth import current_user
-from style.theme import ACCENT, badge, esc, html, page_setup, plot, render_sidebar, stat_card, require_active_team
+from style.theme import ACCENT, CHART_COLORWAY, badge, esc, html, page_setup, plot, render_sidebar, stat_card, require_active_team
 
 page_setup("Overview")
 render_sidebar("overview")
@@ -133,9 +133,9 @@ with right:
         fig = go.Figure(
             go.Scatter(
                 x=days, y=counts, mode="lines+markers",
-                line=dict(color=ACCENT, width=2.4, shape="spline"),
-                marker=dict(color=ACCENT, size=7),
-                fill="tozeroy", fillcolor="rgba(255,255,255,0.08)",
+                line=dict(color=CHART_COLORWAY[0], width=2.4, shape="spline"),
+                marker=dict(color=CHART_COLORWAY[0], size=7),
+                fill="tozeroy", fillcolor="rgba(91,157,255,0.14)",
                 hovertemplate="%{x}: %{y} analyses<extra></extra>",
             )
         )
