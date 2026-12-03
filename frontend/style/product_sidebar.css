@@ -65,3 +65,7 @@ html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .stButton > bu
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .stButton > button:disabled { background: rgba(255,255,255,.07) !important; color: #fff !important; opacity: 1 !important; }
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav [class*="st-key-tn_on_"] button { color: #fff !important; }
 html body .stApp.stApp.stApp .stMain .st-key-topnav.st-key-topnav .st-key-tn_account button { border: 1px solid rgba(255,255,255,.12) !important; border-radius: 999px !important; color: #fff !important; }
+/* account menu dropdown (rendered in a portal): flat black selects, no purple tint */
+html body [data-testid="stPopoverBody"] [data-testid="stSelectbox"] > div > div, html body [data-testid="stPopoverBody"] [data-baseweb="select"] > div { background: #050506 !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 10px !important; box-shadow: none !important; }
+html body [data-testid="stPopoverBody"] [data-testid="stSelectbox"] input, html body [data-testid="stPopoverBody"] [data-baseweb="select"] * { color: #F5F5F7 !important; -webkit-text-fill-color: #F5F5F7 !important; background-color: transparent !important; }
+html body [data-testid="stPopoverBody"] .stButton > button[kind="secondary"] { background: rgba(255,255,255,.05) !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; color: #fff !important; }
