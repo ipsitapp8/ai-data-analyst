@@ -818,7 +818,7 @@ def inject_base_css(product: bool = True) -> None:
 def _product_css(main: bool = True) -> str:
     """The plain business skin. style/product_sidebar.css (the sidebar) loads on every page; style/product.css (the
     page itself) on every page except Home, which keeps its animated look. "@P" is a high-specificity page prefix."""
-    names = ["product.css", "product_sidebar.css"] if main else ["product_sidebar.css"]
+    names = ["product.css", "motion.css", "product_sidebar.css"] if main else ["product_sidebar.css"]
     raw = chr(10).join(Path(__file__).with_name(n).read_text(encoding="utf-8") for n in names)
     raw = raw.replace("@P", ".stApp.stApp.stApp")
     return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
