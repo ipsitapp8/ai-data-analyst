@@ -1039,8 +1039,8 @@ def test_dashboard_charts_narrative_and_inspection_come_from_the_run(api, ws):
     assert len(figures) == len(stored["charts"]) >= 1
     drawn, source = figures[0].data[0], theme.figure_from_json(stored["charts"][0]["plotly_json"]).data[0]
     assert list(drawn.y) == list(source.y) and list(drawn.x) == list(source.x), "the plotted values are the computed ones"
-    assert drawn.marker.color == theme.DASHBOARD_COLORWAY[0], "generated charts take the dashboard's data colours"
-    assert list(figures[0].layout.colorway) == theme.DASHBOARD_COLORWAY
+    assert drawn.marker.color == theme.DASHBOARD_PRO_COLORWAY[0], "generated charts take the dashboard's data colours"
+    assert list(figures[0].layout.colorway) == theme.DASHBOARD_PRO_COLORWAY
 
     kpi = next(b for b in at.button if (b.key or "").startswith("kpibtn_") and not b.disabled)
     kpi.click().run()

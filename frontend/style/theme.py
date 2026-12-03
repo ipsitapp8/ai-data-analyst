@@ -504,6 +504,8 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # Violet leads; the pink, sky and amber follow for further series. chart_studio's "Dashboard"
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
+# The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
+DASHBOARD_PRO_COLORWAY = ["#4F8EF7", "#2EC4B6", "#F4B942", "#E4572E", "#9B8AE6", "#6FCF97"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",
@@ -689,7 +691,8 @@ def inject_dashboard_theme() -> None:
     st.markdown(dashboard_theme_css(), unsafe_allow_html=True)
     glass = (Path(__file__).with_name("dashboard_glass.css")).read_text(encoding="utf-8")
     indigo = (Path(__file__).with_name("indigo.css")).read_text(encoding="utf-8")   # re-assert after the dashboard sheet
-    st.markdown("<style>" + " ".join(line.strip() for line in (glass + chr(10) + indigo).splitlines() if line.strip()) + "</style>", unsafe_allow_html=True)
+    pro = (Path(__file__).with_name("dashboard_pro.css")).read_text(encoding="utf-8")  # last word: the plain business look
+    st.markdown("<style>" + " ".join(line.strip() for line in (glass + chr(10) + indigo + chr(10) + pro).splitlines() if line.strip()) + "</style>", unsafe_allow_html=True)
 
 
 def esc(value) -> str:

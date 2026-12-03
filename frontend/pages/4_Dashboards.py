@@ -10,11 +10,12 @@ import streamlit as st
 
 import chart_studio as cs
 from report_builder import collect_and_build
+
 from api_client import (ApiError, ask_question, get_audit_trail, chat_dashboard, compare_questions, create_scheduled, create_share,
                         get_dashboard, get_evidence, get_manifest, get_status, list_questions, list_shares,
                         rerun_question, reset_chart_view, revoke_share, save_chart_view)
 from style.theme import (
-    DASHBOARD_COLORWAY,
+    DASHBOARD_PRO_COLORWAY,
     dashboard_chart,
     chart_card_css,
     require_active_team,
@@ -33,6 +34,22 @@ from style.theme import (
     render_verdict_banner,
     verdict_badge,
 )
+
+# A calm, business palette for the data (blue first), and slate text for the chart frame.
+PRO_COLORWAY = DASHBOARD_PRO_COLORWAY
+_SLATE = {"text": "#E6EAF2", "muted": "#9AA6B8", "grid": "rgba(148,163,184,0.14)", "line": "rgba(148,163,184,0.30)"}
+
+
+def _pro(fig):
+    """Slate text and gridlines on the dashboard's charts. Only the frame changes, never the data."""
+    fig.update_layout(font=dict(color=_SLATE["muted"]), legend=dict(font=dict(color=_SLATE["muted"])),
+                      hoverlabel=dict(bgcolor="#172131", bordercolor=_SLATE["line"], font=dict(color=_SLATE["text"])))
+    axis = dict(gridcolor=_SLATE["grid"], zerolinecolor=_SLATE["line"], linecolor=_SLATE["line"], color=_SLATE["muted"],
+                tickfont=dict(color=_SLATE["muted"]), title_font=dict(color=_SLATE["muted"]))
+    fig.update_xaxes(**axis)
+    fig.update_yaxes(**axis)
+    return fig
+
 
 page_setup("Dashboards")
 inject_dashboard_theme()  # the mint / white-surface / orange look, this page only
@@ -114,18 +131,16 @@ if st.button("←  All dashboards", key="db_back"):
     st.rerun()
 
 verdict_state = dash.get("verdict_state")
-head_l, head_r = st.columns([2.3, 1.7], vertical_alignment="top")
-with head_l:
-    html(
-        f'<div class="ds-page-title">{esc(status.get("question_text", "Analysis"))}</div>'
-        f'<div class="dash-head-meta">'
-        f'<span class="ds-row-meta">Analysis #{qid}</span>'
-        f'{verdict_badge(verdict_state)}'
-        + (f'<span class="ds-row-meta">Data v{dash["dataset_version"]}</span>' if dash.get("dataset_version") else "")
-        + "</div>"
-    )
-# the three actions sit in one row beside the title (and wrap under it when there is no room)
-with head_r, st.container(key="dash_actions", horizontal=True, horizontal_alignment="right"):
+html(
+    f'<div class="ds-page-title">{esc(status.get("question_text", "Analysis"))}</div>'
+    f'<div class="dash-head-meta">'
+    f'<span class="ds-row-meta">Analysis #{qid}</span>'
+    f'{verdict_badge(verdict_state)}'
+    + (f'<span class="ds-row-meta">Data v{dash["dataset_version"]}</span>' if dash.get("dataset_version") else "")
+    + "</div>"
+)
+# the actions sit in one toolbar row under the title
+with st.container(key="dash_actions", horizontal=True, horizontal_alignment="left"):
     _rk = f"dash_report_{qid}"
     if _rk in st.session_state:
         st.download_button("Download report", st.session_state[_rk], file_name=f"audit_report_{qid}.html",
@@ -373,13 +388,13 @@ if entries:
                             fig = entry["build"].fig
                             event = plot(fig, height=300, showlegend=entry["view"]["style"]["legend"],
                                          on_select_key=f"chart_{element_id}" if element_id else None,
-                                         restyle_traces=False, colorway=DASHBOARD_COLORWAY,
-                                         finish=lambda f: dashboard_chart(f, own_traces=True))
+                                         restyle_traces=False, colorway=PRO_COLORWAY,
+                                         finish=lambda f: _pro(dashboard_chart(f, own_traces=True)))
                         else:
                             fig = figure_from_json(chart["plotly_json"])
                             event = plot(fig, height=300, showlegend=True,
                                          on_select_key=f"chart_{element_id}" if element_id else None,
-                                         colorway=DASHBOARD_COLORWAY, finish=dashboard_chart)
+                                         colorway=PRO_COLORWAY, finish=lambda f: _pro(dashboard_chart(f)))
                         if element_id and event and event.selection and event.selection.get("points"):
                             open_inspect(dashboard_id, element_id, _studio_info(entry))
                             st.rerun()

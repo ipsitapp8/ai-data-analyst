@@ -1,0 +1,98 @@
+/* ===== Dashboards page: the plain business look. Loaded last by inject_dashboard_theme(), so it only ever
+   applies to the Dashboards page. One sans font, one blue accent, solid slate surfaces, no glow or glass. ===== */
+.stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) {
+  --dp-bg: #0E1420; --dp-surface: #121A29; --dp-card: #172131; --dp-inset: #0F1623; --dp-line: #263247;
+  --dp-text: #E6EAF2; --dp-muted: #9AA6B8; --dp-accent: #4F8EF7;
+  --font: Inter, "Segoe UI", system-ui, sans-serif;
+  --bg-card: var(--dp-card); --bg-inset: var(--dp-inset); --bg-card-hover: #1C2840;
+  --border: var(--dp-line); --border-strong: #34435E;
+  --text-primary: var(--dp-text); --text-secondary: #C3CCDA; --text-muted: var(--dp-muted);
+  --accent: var(--dp-accent); --accent-dim: #3B78E0; --accent-ink: #8DB6FA;
+  --accent-bg: rgba(79,142,247,.14); --accent-border: rgba(79,142,247,.42);
+  --dash-surface: var(--dp-surface); --dash-card-shadow: none; --dash-shadow: none; --dash-gap: 18px;
+  --glass-bg: var(--dp-card); --glass-line: var(--dp-line); --glass-sh: none;
+  --dash-c1: #4F8EF7; --dash-c2: #2EC4B6; --dash-c3: #F4B942; --dash-c4: #E4572E; --dash-c5: #9B8AE6; --dash-c6: #6FCF97;
+}
+.stApp, [data-testid="stAppViewContainer"] { background: #0E1420 !important; }
+.stApp::before, .stApp::after { display: none !important; }
+
+/* the one surface the dashboard sits on */
+.stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) [data-testid="stMainBlockContainer"] {
+  background: var(--dp-surface) !important; border: 1px solid var(--dp-line) !important; border-radius: 14px !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; box-shadow: none !important;
+  margin: 64px auto 28px auto !important; padding: 30px 34px 36px 34px !important;
+}
+
+/* one font, sized like a business tool */
+.stApp .stMain :is(p, div, label, button, li, td, th, strong, b, a, summary, input, textarea):not([data-testid="stIconMaterial"]):not(code):not(pre) {
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+}
+.stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) .ds-page-title {
+  font: 650 26px/1.25 Inter, "Segoe UI", system-ui, sans-serif !important; letter-spacing: -.012em !important;
+  color: var(--dp-text) !important; margin: 0 0 8px 0 !important; max-width: 70ch;
+}
+.stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) .ds-section-title {
+  font: 600 15px/1.3 Inter, "Segoe UI", system-ui, sans-serif !important; letter-spacing: -.005em !important; color: var(--dp-text) !important;
+}
+.stApp .stMain .dash-head-meta { margin: 0 0 14px 0; gap: 12px; }
+.stApp .stMain .dash-eyebrow {
+  font: 600 12px/1 Inter, system-ui, sans-serif; letter-spacing: .09em; text-transform: uppercase; color: var(--dp-muted); margin: 14px 0 -2px 0;
+}
+.stApp .stMain .dash-eyebrow b { background: var(--accent-bg); color: var(--accent-ink); border-radius: 6px; padding: 2px 7px; font-size: 11px; letter-spacing: 0; }
+.stApp .stMain .dash-narrative { font-size: 15px; line-height: 1.7; color: var(--dp-text); }
+.stApp .stMain .ds-row-meta { font-size: 12.5px; color: var(--dp-muted); }
+
+/* buttons: compact, squared, one accent */
+.stApp .stMain button[kind="secondary"] {
+  border-radius: 8px !important; border: 1px solid var(--dp-line) !important; background: transparent !important;
+  color: var(--dp-text) !important; min-height: 36px; font-size: 13px; font-weight: 500;
+}
+.stApp .stMain button[kind="secondary"]:hover { border-color: var(--dp-accent) !important; color: #fff !important; background: rgba(79,142,247,.10) !important; }
+.stApp .stMain button[kind="primary"], .stApp .stMain button[kind="primary"]:hover, .stApp [data-baseweb="popover"] button[kind="primary"] {
+  background: var(--dp-accent) !important; border-color: var(--dp-accent) !important; color: #fff !important; border-radius: 8px !important;
+}
+.stApp .stMain button[kind="primary"] p, .stApp [data-baseweb="popover"] button[kind="primary"] p { color: #fff !important; }
+.stApp .stMain .st-key-dash_actions { justify-content: flex-start !important; gap: 8px !important; margin: 0 0 6px 0; }
+.stApp .stMain .st-key-dash_actions button { padding-left: 14px !important; padding-right: 14px !important; }
+
+/* cards */
+.stApp .stMain [class*="st-key-card"], .stApp .stMain [class*="st-key-flat"], .stApp .stMain [class*="st-key-chartcard_"] {
+  background: var(--dp-card) !important; border: 1px solid var(--dp-line) !important; border-radius: 12px !important;
+  box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; transform: none !important;
+}
+.stApp .stMain [class*="st-key-card"], .stApp .stMain [class*="st-key-chartcard_"] { padding: 18px 20px !important; }
+.stApp .stMain .st-key-card_narr { border-left: 3px solid var(--dp-accent) !important; }
+.stApp .stMain .st-key-card_verif, .stApp .stMain .st-key-card_studio { background: var(--dp-inset) !important; }
+
+/* key metrics */
+.stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button {
+  background: var(--dp-card) !important; border: 1px solid var(--dp-line) !important; border-radius: 12px !important; box-shadow: none !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; transform: none !important;
+  padding: 18px 20px 16px 22px !important; min-height: 112px;
+}
+.stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button::before {
+  top: 16px; bottom: 16px; left: 0; width: 3px; height: auto; border-radius: 0 3px 3px 0; background: var(--dp-accent);
+}
+.stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button:hover:not(:disabled) {
+  border-color: #34435E !important; background: #1C2840 !important; transform: none !important;
+}
+.stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button p {
+  font: 500 12px/1.4 Inter, system-ui, sans-serif !important; letter-spacing: .05em !important; text-transform: uppercase; color: var(--dp-muted) !important;
+}
+.stApp .stMain .st-key-dash_kpis [class*="st-key-kpi_"] .stButton > button strong {
+  font: 650 30px/1.15 Inter, system-ui, sans-serif !important; letter-spacing: -.02em !important; color: var(--dp-text) !important;
+  margin: 8px 0 4px 0 !important; text-transform: none;
+}
+
+/* the trust banner */
+.stApp .stMain .ds-verdict { border-radius: 10px; margin-bottom: 8px; }
+.stApp .stMain [data-testid="stExpander"] { border: 1px solid var(--dp-line) !important; background: var(--dp-card) !important; border-radius: 12px !important; }
+/* expander titles: plain sentence case, not monospace capitals */
+.stApp .stMain [data-testid="stExpander"] summary p, .stApp .stMain [data-testid="stExpander"] summary [data-testid="stMarkdownContainer"] {
+  font: 600 14px/1.3 Inter, "Segoe UI", system-ui, sans-serif !important; letter-spacing: 0 !important; text-transform: none !important;
+  color: var(--dp-text) !important;
+}
+.stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) [data-testid="stExpander"] summary :is(p, span, div):not([data-testid="stIconMaterial"]) {
+  font-family: Inter, "Segoe UI", system-ui, sans-serif !important; font-size: 14px !important; font-weight: 600 !important;
+  letter-spacing: 0 !important; text-transform: none !important; color: var(--dp-text) !important;
+}
