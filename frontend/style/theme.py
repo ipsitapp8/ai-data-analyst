@@ -1209,13 +1209,17 @@ _LOGO = (
 
 
 # The pages, grouped for the top navigation. Every key is a key of NAV_PAGES; Home and Overview sit on the bar itself.
-NAV_GROUPS = [
+# Pages that are not ready yet (NAV_UPCOMING) are left out of the menus; the files stay, so they come back by deleting
+# the key from that set.
+NAV_UPCOMING = {"copilot", "data_quality", "scheduled", "discussion"}
+_NAV_ALL = [
     ("ask", "Ask", ["datasets", "analyses", "analyst", "copilot"]),
     ("investigate", "Investigate", ["investigations", "data_quality"]),
     ("verify", "Verify", ["audit", "semantic", "evaluation"]),
     ("decide", "Decide", ["what_if", "dashboards", "reports"]),
     ("team", "Team", ["scheduled", "discussion", "team_overview", "workspaces"]),
 ]
+NAV_GROUPS = [(gid, gname, [k for k in keys if k not in NAV_UPCOMING]) for gid, gname, keys in _NAV_ALL]
 
 
 def _account_menu() -> None:
