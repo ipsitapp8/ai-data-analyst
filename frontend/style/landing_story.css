@@ -1,0 +1,75 @@
+/* Landing page story (loaded last, only on the signed-out landing: every rule hangs off .lm-scope).
+   Same system as the app: navy-black page, Inter body, indigo accent, mono chapter labels. The hero and chapter headlines use
+   a large serif with a white-to-grey fade, like resend.com; the particle scene and the scroll animations are untouched. */
+html body { background: #0B0C14 !important; }
+.stApp:has(.lm-scope) {
+  --lm-ink: #FFFFFF; --lm-ink-2: #A5AEC4; --lm-ink-3: #7B849D;
+  --lm-line: rgba(255,255,255,.08); --lm-line-2: rgba(255,255,255,.14); --lm-panel: rgba(255,255,255,.03); --lm-card: #11121C;
+  --lm-amber: #A5ABF5; --lm-amber-hi: #C3C8FA; --lm-amber-soft: rgba(91,99,211,.18);
+  --lm-mono: "Geist Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+/* hero headline: large serif, fading from white to grey */
+.stApp:has(.lm-scope) .lp-title { background: linear-gradient(180deg, #fff 30%, rgba(255,255,255,.55) 100%) !important; -webkit-background-clip: text !important; background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+.stApp:has(.lm-scope) .lp-title .l1 { -webkit-text-fill-color: var(--lm-ink-3) !important; background: none !important; }
+.stApp:has(.lm-scope) .lp-title .grad { -webkit-text-fill-color: #C3C8FA !important; color: #C3C8FA !important; }
+.stApp:has(.lm-scope) .lp-btn.dark, .stApp:has(.lm-scope) a.lp-pill { background: #5B63D3 !important; color: #fff !important; border: 1px solid rgba(255,255,255,.2) !important; border-radius: 999px !important; box-shadow: none !important; }
+.stApp:has(.lm-scope) .lp-btn.light { background: rgba(255,255,255,.05) !important; color: #fff !important; border: 1px solid var(--lm-line-2) !important; border-radius: 999px !important; box-shadow: none !important; }
+.stApp:has(.lm-scope) .lp-panel { background: #11121C !important; border-radius: 12px !important; }
+.stApp:has(.lm-scope) .lp-panel.on { border-color: rgba(91,99,211,.8) !important; box-shadow: 0 0 40px rgba(91,99,211,.2) !important; }
+
+/* the story */
+.stApp:has(.lm-scope) .st-story { max-width: 1120px; margin: 0 auto; padding: 14vh 24px 4vh; }
+.stApp:has(.lm-scope) .st-intro { text-align: center; margin-bottom: 4vh; }
+.stApp:has(.lm-scope) .st-intro .lp-h2 { font: 500 clamp(2.2rem, 4vw, 3.4rem)/1.08 "Newsreader", Georgia, serif !important; letter-spacing: -.03em !important; color: #fff !important; max-width: 16ch; margin: 14px auto 0 !important; }
+.stApp:has(.lm-scope) .st-ch { display: grid; grid-template-columns: 1fr 1.05fr; gap: 64px; align-items: center; padding: 11vh 0; border-top: 1px solid var(--lm-line); }
+.stApp:has(.lm-scope) .st-ch:nth-of-type(even) { direction: rtl; }
+.stApp:has(.lm-scope) .st-ch:nth-of-type(even) > * { direction: ltr; }
+.stApp:has(.lm-scope) .st-no { display: flex; align-items: center; gap: 12px; font: 500 12px/1 var(--lm-mono); letter-spacing: .08em; color: var(--lm-ink-3); }
+.stApp:has(.lm-scope) .st-no i { width: 28px; height: 1px; background: #5B63D3; }
+.stApp:has(.lm-scope) .st-ch h3 { font: 500 clamp(2rem, 3.3vw, 3rem)/1.06 "Newsreader", Georgia, serif !important; letter-spacing: -.03em !important; color: #fff !important; margin: 18px 0 16px !important;
+  background: linear-gradient(180deg, #fff 40%, rgba(255,255,255,.6) 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.stApp:has(.lm-scope) .st-ch p { font: 400 17px/1.65 Inter, system-ui, sans-serif !important; color: var(--lm-ink-2) !important; max-width: 44ch; margin: 0 !important; }
+.stApp:has(.lm-scope) .st-vis { border: 1px solid var(--lm-line); border-radius: 18px; background: linear-gradient(180deg, #11121C, #0D0E17); padding: 32px; min-height: 280px; display: flex; flex-direction: column; gap: 14px; align-items: stretch; justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 40px 90px rgba(0,0,0,.45); }
+.stApp:has(.lm-scope) .st-vis.lm-in .vis *, .stApp:has(.lm-scope) .st-vis .vis * { animation-play-state: running; }
+.stApp:has(.lm-scope) .st-vis .vis { width: 100%; }
+
+/* the mini pictures made for the chapters */
+.stApp:has(.lm-scope) .v-messy { font: 400 13px/1 var(--lm-mono); color: var(--lm-ink-2); display: flex; flex-direction: column; gap: 6px; }
+.stApp:has(.lm-scope) .v-messy .mh, .stApp:has(.lm-scope) .v-messy .mr { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 10px; padding: 9px 12px; border-radius: 6px; background: rgba(255,255,255,.03); }
+.stApp:has(.lm-scope) .v-messy .mh { color: var(--lm-ink-3); text-transform: uppercase; letter-spacing: .06em; font-size: 11px; background: none; }
+.stApp:has(.lm-scope) .v-messy .mr.bad { background: rgba(239,111,108,.10); box-shadow: inset 2px 0 0 #EF6F6C; color: #F3A9A7; }
+.stApp:has(.lm-scope) .st-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.stApp:has(.lm-scope) .st-chips span, .stApp:has(.lm-scope) .st-badge { font: 500 12px/1 var(--lm-mono); padding: 7px 11px; border-radius: 999px; border: 1px solid var(--lm-line-2); color: var(--lm-ink-2); }
+.stApp:has(.lm-scope) .st-badge { align-self: flex-start; margin-top: 6px; border-color: rgba(95,208,160,.5); color: #5FD0A0; }
+.stApp:has(.lm-scope) .v-cmp { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; }
+.stApp:has(.lm-scope) .v-cmp .col { border: 1px solid var(--lm-line-2); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 6px; background: rgba(255,255,255,.025); }
+.stApp:has(.lm-scope) .v-cmp .col.ok { border-color: rgba(95,208,160,.5); }
+.stApp:has(.lm-scope) .v-cmp em { font: 500 11px/1 var(--lm-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--lm-ink-3); font-style: normal; }
+.stApp:has(.lm-scope) .v-cmp b { font: 500 28px/1.1 Inter, sans-serif; letter-spacing: -.02em; color: #fff; }
+.stApp:has(.lm-scope) .v-cmp span { font: 400 12.5px/1 Inter, sans-serif; color: var(--lm-ink-3); }
+.stApp:has(.lm-scope) .v-cmp .col.ok span { color: #5FD0A0; }
+.stApp:has(.lm-scope) .v-cmp .eq { font: 500 22px/1 var(--lm-mono); color: var(--lm-ink-3); }
+.stApp:has(.lm-scope) .v-rcpt { display: flex; flex-direction: column; gap: 10px; font: 400 13.5px/1.3 var(--lm-mono); color: #fff; }
+.stApp:has(.lm-scope) .v-rcpt p { margin: 0; padding: 10px 0; border-bottom: 1px dashed var(--lm-line-2); display: flex; gap: 14px; }
+.stApp:has(.lm-scope) .v-rcpt em { min-width: 84px; font-style: normal; color: var(--lm-ink-3); }
+
+/* the demo pictures keep the product accent, not amber */
+.stApp:has(.lm-scope) .v-type .q { border-color: rgba(91,99,211,.55) !important; background: rgba(91,99,211,.14) !important; }
+.stApp:has(.lm-scope) .v-type .a u { background: #A5ABF5 !important; }
+
+@media (max-width: 860px) {
+  .stApp:has(.lm-scope) .st-ch { grid-template-columns: 1fr; gap: 28px; padding: 8vh 0; }
+  .stApp:has(.lm-scope) .st-ch:nth-of-type(even) { direction: ltr; }
+}
+
+/* chapter pictures: natural height (the tool cards clip theirs), and a dark band so the page-wide scene fades behind the text */
+.stApp:has(.lm-scope) .st-vis .vis { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
+.stApp:has(.lm-scope) .st-story { position: relative; isolation: isolate; }
+.stApp:has(.lm-scope) .st-story::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 100vw; transform: translateX(-50%); z-index: -1;
+  background: linear-gradient(180deg, rgba(11,12,20,0) 0, rgba(11,12,20,.86) 16vh, rgba(11,12,20,.92) 100%); }
+.stApp:has(.lm-scope) .lp-aurora { opacity: .55; }
+.stApp:has(.lm-scope) .st-story { z-index: 50; }
+.stApp:has(.lm-scope) .lp-nav { z-index: 200 !important; }
+.stApp:has(.lm-scope) .st-vis .v-code { display: flex; flex-direction: column; gap: 8px; }
+.stApp:has(.lm-scope) .st-vis .v-code .run, .stApp:has(.lm-scope) .st-vis .v-code .done { position: static !important; inset: auto !important; transform: none !important; margin-top: 4px; }

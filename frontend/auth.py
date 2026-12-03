@@ -103,6 +103,49 @@ def _lp_feature_grid() -> str:
     return "".join(out)
 
 
+def _lp_story() -> str:
+    """The landing page's story: one question followed from start to finish, a chapter per step. Each chapter is text on
+    one side and a small live picture on the other, built from the same mini animations as the tool cards below."""
+    messy = ('<div class="vis v-messy"><div class="mh"><span>region</span><span>amt</span><span>date</span></div>'
+             '<div class="mr"><span>West</span><span>12,40O</span><span>3/2/24</span></div>'
+             '<div class="mr bad"><span>west </span><span>N/A</span><span></span></div>'
+             '<div class="mr"><span>East</span><span>9,810</span><span>2024-03-04</span></div>'
+             '<div class="mr bad"><span>EAST</span><span>9,810</span><span>2024-03-04</span></div>'
+             '<div class="mr"><span></span><span>-</span><span>?</span></div></div>')
+    run = ('<div class="vis v-code"><code class="s1">df.groupby("region")</code><code class="s2">.sum().sort_values()</code>'
+           '<span class="run"><i></i>running in sandbox</span><span class="done">&#10003; result ready</span></div>'
+           '<div class="st-chips"><span>no network</span><span>read-only</span><span>memory &amp; CPU limits</span></div>')
+    compare = ('<div class="vis v-cmp"><div class="col"><em>Analyst</em><b>1,305,000</b><span>total revenue</span></div>'
+               '<div class="eq">=</div><div class="col ok"><em>Critic, recomputed</em><b>1,305,000</b><span>&#10003; matches</span></div></div>')
+    receipts = ('<div class="vis v-rcpt"><p><em>dataset</em>sales_2026.csv &middot; v2</p><p><em>sha-256</em>9f2c71ab&hellip;e04d</p>'
+                '<p><em>code</em>3 scripts, exactly as run</p><p><em>checks</em>12 of 12 passed</p><p><em>models</em>planner &middot; executor &middot; critic</p>'
+                '<span class="st-badge">&#10003; audit report ready</span></div>')
+    both = _LP_VIS["Root cause"] + _LP_VIS["What-if"]
+    chapters = [
+        ("01", "The problem", "Your data is a mess.<br>Your question is simple.",
+         "Spreadsheets pile up. Columns have no labels, totals disagree, and every answer waits for an analyst who has the time.", messy),
+        ("02", "Ask", "Ask it like you would ask a colleague.",
+         "No SQL, no dashboard to build. Type the question in plain English and let the agent take it from there.", _LP_VIS["Analyses"]),
+        ("03", "Plan", "An agent plans before it computes.",
+         "It reads your columns, picks the right metrics and writes a step-by-step plan you can open and inspect.", _LP_VIS["Audit trail"]),
+        ("04", "Run", "The code runs in a sandbox, never on your machine.",
+         "Generated code runs in an isolated container: no network, a read-only filesystem and hard limits on memory, CPU and time.", run),
+        ("05", "Verify", "A second model checks every number.",
+         "An independent critic recomputes the result by another route. If the two disagree, you are told before you act on it.", compare),
+        ("06", "Prove", "Every answer comes with receipts.",
+         "The dataset fingerprint, the exact code and the evidence behind each figure, kept and downloadable as a professional audit report.", receipts),
+        ("07", "Decide", "Then find out why. And test what if.",
+         "Root cause shows where a number moved. What-if tests a decision before you make it. Both are calculated from your data, not guessed.", both),
+    ]
+    out = ['<div class="st-story"><div class="st-intro"><div class="lp-eyebrow">The story of one question</div>',
+           f'<h2 class="lp-h2">{_lp_words("From a messy file to an answer you can defend.")}</h2></div>']
+    for no, label, title, text, vis in chapters:
+        out.append(f'<div class="st-ch"><div class="st-txt"><div class="st-no">{no} <i></i> {label.upper()}</div><h3>{title}</h3><p>{text}</p></div>'
+                   f'<div class="st-vis">{vis}</div></div>')
+    out.append('</div>')
+    return "".join(out)
+
+
 def _lp_ticker() -> str:
     """The tool names as a loop for the closing ticker (the list is doubled so the loop has no seam)."""
     import html as _h
@@ -123,7 +166,7 @@ _LP_REVEAL_JS = """
   if (!('IntersectionObserver' in w)) return;
   if (w.__lmStop) { try { w.__lmStop(); } catch (e) {} }
   w.__lmIntroAt = Date.now();
-  var SEL = '.lp-strip span,.lp-eyebrow,.lp-h2,.lm-all-sub,.lp-feat,.lm-fgroup,.lm-fcard,.lp-steps>div,.lm-marq,.lm-final-card,.lm-big';
+  var SEL = '.st-ch,.st-vis,.lp-strip span,.lp-eyebrow,.lp-h2,.lm-all-sub,.lp-feat,.lm-fgroup,.lm-fcard,.lp-steps>div,.lm-marq,.lm-final-card,.lm-big';
   var STAGGER = '.lp-strip span,.lp-feat,.lm-fcard,.lp-steps>div';
   var INTRO = ['.lp-kicker', '.lp-title', '.lp-sub', '.lp-ctas'];
   var io = new w.IntersectionObserver(function (es) {
@@ -181,6 +224,7 @@ def _landing_css() -> str:
     raw += chr(10) + (Path(__file__).parent / "style" / "landing_indigo.css").read_text(encoding="utf-8")
     raw += chr(10) + (Path(__file__).parent / "style" / "landing_hero.css").read_text(encoding="utf-8")
     raw += chr(10) + (Path(__file__).parent / "style" / "landing_motion.css").read_text(encoding="utf-8")
+    raw += chr(10) + (Path(__file__).parent / "style" / "landing_story.css").read_text(encoding="utf-8")
     return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
 
 
@@ -468,34 +512,8 @@ def require_login() -> None:
             '<div class="lm-cue"><span>Scroll</span><i></i></div>'
             '<div class="lp-strip"><span>CSV &amp; Excel</span><span>PostgreSQL</span><span>Sandboxed Python</span>'
             '<span>Audit trail</span><span>Scheduled reports</span></div>'
-            '<div class="lp-sec"><div class="lp-eyebrow">Why Silt</div>'
-            f'<h2 class="lp-h2">{_lp_words("An analyst that shows its work.")}</h2>'
-            '<div class="lp-feats">'
-            '<div class="lp-feat"><div class="lp-fvis"><div class="lp-chat"><span class="u">Which region grew fastest?</span>'
-            '<span class="a">West, up 18.4% quarter over quarter.<i class="caret"></i></span></div></div>'
-            '<b>Ask in plain English</b><p>No SQL, no dashboards to build. Type the question and the agent plans the analysis.</p></div>'
-            '<div class="lp-feat"><div class="lp-fvis"><div class="lp-checks"><span><i>&#10003;</i>Totals match source</span>'
-            '<span><i>&#10003;</i>No double counting</span><span><i>&#10003;</i>Dates align</span></div></div>'
-            '<b>A second model checks it</b><p>An independent critic re-verifies every number before the answer reaches you.</p></div>'
-            '<div class="lp-feat"><div class="lp-fvis"><div class="lp-log"><span><u></u>Loaded sales.csv</span>'
-            '<span><u></u>Grouped by region</span><span><u></u>Compared Q2 vs Q3</span></div></div>'
-            '<b>Every step is logged</b><p>See the plan, the code and the evidence behind each answer in the audit trail.</p></div>'
-            '</div></div>'
+            f'{_lp_story()}'
             f'{_lp_feature_grid()}'
-            '<div class="lp-sec"><div class="lp-eyebrow">How it works</div>'
-            f'<h2 class="lp-h2">{_lp_words("From question to trusted answer.")}</h2>'
-            '<div class="lp-steps"><i class="packet"></i>'
-            '<div><em>1</em><b>Upload your data</b><p>CSV, Excel or a database.</p>'
-            '<div class="vis v-up"><div class="drop"><span class="file">sales.csv</span></div><div class="prog"><u class="gx2"></u></div>'
-            '<span class="ok s3">&#10003; 2,481 rows loaded</span></div></div>'
-            '<div><em>2</em><b>Ask a question</b><p>The planner agent writes the analysis.</p>'
-            '<div class="vis v-type"><span class="q s1">Which region grew fastest?</span><span class="a s2">West, up 18.4%<u></u></span></div></div>'
-            '<div><em>3</em><b>Run in a sandbox</b><p>Code executes in isolation.</p>'
-            '<div class="vis v-code"><code class="s1">df.groupby("region")</code><code class="s2">.sum().sort_values()</code>'
-            '<span class="run"><i></i>running in sandbox</span><span class="done">&#10003; result ready</span></div></div>'
-            '<div><em>4</em><b>Verified answer</b><p>The critic signs off, then you see it.</p>'
-            '<div class="vis v-crit"><p class="s1"><i>&#10003;</i>Totals match source</p><p class="s2"><i>&#10003;</i>No double counting</p>'
-            '<p class="s3"><i>&#10003;</i>12 of 12 reproduced</p></div></div></div></div>'
             f'<div class="lm-finale"><div class="lm-marq"><div class="track">{_lp_ticker()}</div></div>'
             '<div class="lm-final-card"><div class="lp-eyebrow">Your turn</div>'
             f'<h2 class="lm-big">{_lp_words("Ask your")} <em>{_lp_words("first question.", 2)}</em></h2>'
