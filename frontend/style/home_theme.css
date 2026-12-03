@@ -44,3 +44,11 @@ html body .stApp .stMain:has(.hm-scope) .h-stage { display: flex !important; fle
 html body .stApp .stMain:has(.hm-scope) .h-stage .h-float { position: static !important; transform: none !important; width: min(300px, 100%) !important; margin: 0 !important; }
 html body .stApp .stMain:has(.hm-scope) .h-stage .h-stage-title { position: static !important; text-align: right; margin-top: 12px !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]::before, html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]::after, html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] svg { color: #000000 !important; stroke: #000000 !important; -webkit-text-fill-color: #000000 !important; }
+
+/* the timeline line runs behind the step icons, never across them */
+html body .stApp .stMain:has(.hm-scope) .h-steps::before, html body .stApp .stMain:has(.hm-scope) .h-steps::after { z-index: 0 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-step { position: relative; z-index: 1; }
+html body .stApp .stMain:has(.hm-scope) .h-step .h-step-ico { position: relative !important; z-index: 2 !important; background: #050505 !important; background-image: none !important; border: 1px solid rgba(255,255,255,.16) !important; color: #FFB020 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-step .h-step-ico svg { color: #FFB020 !important; stroke: #FFB020 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-steps::after { background: #FFB020 !important; }
+html body .stApp .stMain:has(.hm-scope) .h-step-name::before { color: #FFB020 !important; }
