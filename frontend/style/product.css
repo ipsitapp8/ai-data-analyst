@@ -159,3 +159,41 @@ html body @P .stMain button[role="radio"] { border-radius: 999px !important; bor
 html body @P .stMain button[role="radio"] * { color: var(--pr-text-2) !important; -webkit-text-fill-color: var(--pr-text-2) !important; }
 html body @P .stMain button[role="radio"][aria-checked="true"] { background: rgba(91,99,211,.18) !important; border-color: #5B63D3 !important; }
 html body @P .stMain button[role="radio"][aria-checked="true"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; font-weight: 600 !important; }
+
+/* ===================== polish pass: one grid, one header, one input style ===================== */
+/* one content column on every page, on the same left edge as the top bar */
+html body @P .stMain [data-testid="stMainBlockContainer"] { max-width: 1120px !important; width: 100% !important; margin: 0 auto !important; padding: 24px 24px 96px 24px !important; box-sizing: border-box !important; }
+/* one page header: same size, weight and colour wherever it comes from */
+html body @P .stMain :is(.ds-page-title, .iv-title, .wx-title, .cp-title) {
+  font: 500 30px/1.2 Inter, system-ui, sans-serif !important; letter-spacing: -.02em !important; color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important;
+  background: none !important; margin: 0 0 8px 0 !important; max-width: none !important;
+}
+html body @P .stMain :is(.iv-title, .wx-title, .cp-title) :is(em, i, span) { font: inherit !important; font-style: normal !important; color: inherit !important; -webkit-text-fill-color: inherit !important; }
+html body @P .stMain :is(.ds-page-sub, .iv-sub, .wx-sub) { font: 400 15px/1.55 Inter, system-ui, sans-serif !important; color: #939DB8 !important; max-width: 70ch !important; margin: 0 0 20px 0 !important; }
+/* the long intro paragraph repeats the subtitle: keep only the quiet "How it works" disclosure */
+@P .pi-lede { display: none !important; }
+@P .pi { margin: 0 0 16px 0 !important; }
+@P .pi summary { font: 500 13px/1 Inter, system-ui, sans-serif !important; color: #939DB8 !important; }
+/* a title row keeps its action on the far right edge of the column */
+@P [data-testid="stHorizontalBlock"]:has(.ds-page-title) { align-items: flex-start !important; }
+@P [data-testid="stHorizontalBlock"]:has(.ds-page-title) > [data-testid="stColumn"]:first-child { flex: 1 1 0 !important; min-width: 0 !important; }
+@P [data-testid="stHorizontalBlock"]:has(.ds-page-title) > [data-testid="stColumn"]:last-child { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; margin-left: auto !important; }
+/* inputs and dropdowns: one flat dark field, indigo focus ring (the old sheets tinted them purple) */
+html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"], [data-testid="stDateInput"], [data-testid="stTimeInput"]) > div > div {
+  background: #0D0E18 !important; background-color: #0D0E18 !important; border: 1px solid rgba(255,255,255,.12) !important; border-radius: 10px !important; box-shadow: none !important;
+}
+html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"], [data-testid="stDateInput"]) input, html body @P [data-testid="stTextArea"] textarea { background: transparent !important; background-color: transparent !important; color: #F4F5FA !important; -webkit-text-fill-color: #F4F5FA !important; }
+html body @P :is([data-testid="stSelectbox"], [data-testid="stMultiSelect"], [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stTextArea"]) > div > div:focus-within { border-color: #5B63D3 !important; box-shadow: 0 0 0 3px rgba(91,99,211,.2) !important; }
+/* small buttons in narrow columns never break their label over two lines */
+@P [data-testid="stColumn"] .stButton button p { white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
+@P [data-testid="stColumn"] .stButton button { min-width: 0; padding-left: 14px !important; padding-right: 14px !important; }
+
+/* secondary buttons everywhere (Copilot suggestions, popovers, forms): one pill, whatever page sheet styled them before */
+html body @P .stMain .stButton > button[kind="secondary"], html body @P .stMain [class*="st-key-ex_"] button {
+  background: rgba(255,255,255,.04) !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; box-shadow: none !important; color: #F4F5FA !important;
+}
+html body @P .stMain .stButton > button[kind="secondary"]:hover:not(:disabled), html body @P .stMain [class*="st-key-ex_"] button:hover { background: rgba(255,255,255,.09) !important; border-color: rgba(255,255,255,.26) !important; }
+/* expander titles: Inter, never the monospace some page sheets set */
+html body @P .stMain [data-testid="stExpander"] summary :is(p, span, div):not([data-testid="stIconMaterial"]) { font-family: Inter, system-ui, sans-serif !important; font-weight: 600 !important; font-size: 14px !important; letter-spacing: 0 !important; text-transform: none !important; }
+html body @P .stMain [class*="st-key-ex_"][class*="st-key-ex_"][class*="st-key-ex_"] button, html body @P .stMain [class*="st-key-ex_"][class*="st-key-ex_"][class*="st-key-ex_"] .stButton > button { background: rgba(255,255,255,.04) !important; background-image: none !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 999px !important; }
+html body @P .stMain [data-testid="stChatInput"] { border: 1px solid rgba(255,255,255,.14) !important; background: #0D0E18 !important; }
