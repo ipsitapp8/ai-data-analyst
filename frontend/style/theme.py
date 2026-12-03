@@ -797,7 +797,7 @@ def _sidebar_css() -> str:
     return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
 
 
-def inject_base_css() -> None:
+def inject_base_css(product: bool = True) -> None:
     skin = (Path(__file__).with_name("silt.css")).read_text(encoding="utf-8") + "\n" + (
         Path(__file__).with_name("glass.css")).read_text(encoding="utf-8") + "\n" + (
         Path(__file__).with_name("mindset.css")).read_text(encoding="utf-8") + "\n" + (
@@ -812,6 +812,16 @@ def inject_base_css() -> None:
     st.markdown(_READABLE_TEXT_CSS, unsafe_allow_html=True)
     st.markdown(_ONBOARD_HANDOFF_CSS, unsafe_allow_html=True)
     st.markdown(_sidebar_css(), unsafe_allow_html=True)
+    st.markdown(_product_css(main=product), unsafe_allow_html=True)
+
+
+def _product_css(main: bool = True) -> str:
+    """The plain business skin. style/product_sidebar.css (the sidebar) loads on every page; style/product.css (the
+    page itself) on every page except Home, which keeps its animated look. "@P" is a high-specificity page prefix."""
+    names = ["product.css", "product_sidebar.css"] if main else ["product_sidebar.css"]
+    raw = chr(10).join(Path(__file__).with_name(n).read_text(encoding="utf-8") for n in names)
+    raw = raw.replace("@P", ".stApp.stApp.stApp")
+    return "<style>" + " ".join(line.strip() for line in raw.splitlines() if line.strip()) + "</style>"
 
 
 # After "Create workspace" the next run (the real page) can take several seconds on a slow backend or database, and
@@ -849,7 +859,7 @@ def page_setup(title: str, sidebar: bool = True, public: bool = False) -> None:
     require_login()
     _consume_invite_param()
     _ensure_active_team()
-    inject_base_css()
+    inject_base_css(product=title != "Home")
     _require_team_onboarding()
     if not sidebar:
         st.markdown(

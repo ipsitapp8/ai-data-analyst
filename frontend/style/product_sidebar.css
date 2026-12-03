@@ -1,0 +1,15 @@
+/* Sidebar skin: loaded on every page, Home included, so the app reads as one product. */
+.stApp.stApp.stApp [data-testid="stSidebar"] { background: #0B101A !important; border-right: 1px solid var(--pr-line, #263247) !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] :is(p, div, span, button, a):not([data-testid="stIconMaterial"]):not([class*="material"]) { font-family: Inter, "Segoe UI", system-ui, sans-serif !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button p { font-size: 14px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important; color: #AEB8C8 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button { border-radius: 8px !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover:not(:disabled) { background: rgba(255,255,255,.05) !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover:not(:disabled) p { color: #fff !important; }
+html body .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:disabled, html body .stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:disabled:hover {
+  background: rgba(79,142,247,.14) !important; box-shadow: inset 3px 0 0 #4F8EF7 !important; border-radius: 8px !important;
+}
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:disabled p { color: #fff !important; font-weight: 600 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .sb-wm b { font-size: 16px !important; font-weight: 650 !important; letter-spacing: -.01em !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] .sb-wm span { font-size: 12px !important; letter-spacing: 0 !important; text-transform: none !important; color: #8793A6 !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button:not(:disabled) { border: 1px solid transparent !important; background: transparent !important; min-height: 36px !important; }
+.stApp.stApp.stApp [data-testid="stSidebar"] [class*="st-key-nav_"] button { border-color: transparent !important; }
