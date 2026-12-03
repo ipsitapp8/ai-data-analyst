@@ -1448,7 +1448,7 @@ def test_home_shows_live_counts_animated_and_suggestions_that_prefill_the_questi
     ask_and_run(api, ws, "Total revenue by region")
     at = healthy(_home(ws))
     page_html = " ".join(str(m.value) for m in at.markdown)
-    assert 'class="num h-count" style="--n:1"' in page_html, "the verified count is a real number, animated by CSS"
+    assert 'class="h-float' not in page_html, "the hero shows the animation and its line of copy, not floating cards"
     assert "Every number," in page_html and "Try asking" in page_html
     chips = [b for b in at.button if b.key and b.key.startswith("chip_")]
     assert chips, "suggested questions are buttons"

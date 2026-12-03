@@ -168,32 +168,8 @@ def _steps() -> str:
 
 @st.fragment(run_every=_REFRESH if _has_team else None)
 def _hero_stage() -> None:
-    datasets, questions = _load()
-    verified = _verified_of(questions)
-    pool = [q for _, q in suggestions(datasets)] or list(EXAMPLE_QUESTIONS)
-    sub = (f"<b>of {len(questions)}</b> run in this workspace" if questions
-           else "<b>ready</b> when you are")
-    running = ('<div class="h-running"><span class="silt-dot silt-dot-on"></span>Analysis running</div>'
-               if has_active_run(questions) else "")
-    nxt = "".join(f"<div>{esc(q)}</div>" for q in pool[1:4])
-    html(
-        f"""
-        <div class="h-stage">
-          <div class="h-float h-ask">
-            <div class="h-ask-head"><div class="h-ask-ico">{I_SPARK}</div>
-              <div class="h-ask-q"><small>Ask Silt</small>{esc(pool[0])}</div></div>
-            <div class="h-ask-list">{nxt}</div>
-          </div>
-          <div class="h-float h-metric">
-            <div class="lbl">Analyses verified</div>
-            <div class="num h-count" style="--n:{len(verified)}" aria-label="{len(verified)}"></div>
-            <div class="sub">{sub}</div>
-            {running}
-          </div>
-          <div class="h-stage-title">Every number,<br>checked twice.</div>
-        </div>
-        """
-    )
+    # The hero's right side is the particle animation and one line of copy; the two floating cards were removed.
+    html('<div class="h-stage"><div class="h-stage-title">Every number,<br>checked twice.</div></div>')
 
 
 @st.fragment(run_every=_REFRESH if _has_team else None)
