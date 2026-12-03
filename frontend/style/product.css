@@ -102,7 +102,7 @@
 
 /* sidebar nav rows are plain rows, not outlined buttons */
 /* tighter top of the page */
-@P [data-testid="stMainBlockContainer"] { padding-top: 24px !important; max-width: 1240px !important; }
+@P [data-testid="stMainBlockContainer"] { padding-top: 8px !important; max-width: 1120px !important; margin-left: auto !important; margin-right: auto !important; }
 
 /* Copilot: plain title and greeting (no gradient word, no serif) */
 @P :is(.cp-title, .cp-title *, .cp-hello, .cp-hello *) {

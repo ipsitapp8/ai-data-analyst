@@ -1205,9 +1205,18 @@ _LOGO = (
 )
 
 
-def _account_card() -> None:
-    """The workspace / account selector at the foot of the sidebar: a card showing where you are; it opens the workspace
-    switcher and Log out. Only the label is new, the switcher and the log-out button are the existing ones."""
+# The pages, grouped for the top navigation. Every key is a key of NAV_PAGES; Home and Overview sit on the bar itself.
+NAV_GROUPS = [
+    ("ask", "Ask", ["datasets", "analyses", "analyst", "copilot"]),
+    ("investigate", "Investigate", ["investigations", "data_quality"]),
+    ("verify", "Verify", ["audit", "semantic", "evaluation"]),
+    ("decide", "Decide", ["what_if", "dashboards", "reports"]),
+    ("team", "Team", ["scheduled", "discussion", "team_overview", "workspaces"]),
+]
+
+
+def _account_menu() -> None:
+    """Right end of the top bar: the active workspace. It opens the workspace switcher and Log out (the existing ones)."""
     user = current_user() or {}
     active_team = st.session_state.get("active_team_id")
     workspace, team = _active_workspace_name(user), ""
@@ -1220,11 +1229,11 @@ def _account_card() -> None:
         pass
     who = (user.get("display_name") or user.get("email") or "Account").strip()
     initial = (workspace[:1] or who[:1] or "S").upper()
-    sub = f"{team} \u00b7 {who}" if team else who
-    css_str = lambda v: '"' + str(v).replace("\\", "").replace('"', "").replace("\n", " ")[:42] + '"'
-    st.markdown(f"<style>.st-key-sb_account button{{--ini:{css_str(initial)};--sub:{css_str(sub)};}}</style>", unsafe_allow_html=True)
-    with st.container(key="sb_account"):
-        with st.popover(workspace or "Workspace", use_container_width=True):
+    css_str = lambda v: '"' + str(v).replace(chr(92), '').replace('"', '').replace(chr(10), ' ')[:42] + '"'
+    st.markdown(f"<style>.st-key-tn_account button{{--ini:{css_str(initial)};}}</style>", unsafe_allow_html=True)
+    with st.container(key="tn_account"):
+        with st.popover(workspace or "Workspace"):
+            html(f'<div class="ds-row-meta" style="margin-bottom:8px;">{esc(who)}{(" " + chr(183) + " " + esc(team)) if team else ""}</div>')
             _render_workspace_switcher()
             if current_user() and st.button("Log out", key="nav_logout"):
                 logout()
@@ -1232,31 +1241,32 @@ def _account_card() -> None:
 
 
 def render_sidebar(current: str) -> None:
-    """Brand, grouped navigation, and the workspace / account card; plus the top status strip."""
-    render_topbar()
+    """The top navigation bar (the page name is kept for every caller): brand, Home, Overview, five grouped menus and the
+    workspace / account menu. Replaces the old left sidebar."""
     if st.session_state.get("flash"):
         st.success(st.session_state.pop("flash"))
     if st.session_state.get("flash_error"):
         st.error(st.session_state.pop("flash_error"))
-    with st.sidebar:
-        html(f'<div class="sb-brand"><div class="sb-logo">{_LOGO_MARK}</div>'
-             '<div class="sb-wm"><b>Silt</b><span>Data intelligence</span></div></div>')
-        with st.container(key="nav"):
-            unread = _unread_alert_count()
-            pages = {key: (label, target) for key, label, target in NAV_PAGES}
+    unread = _unread_alert_count()
+    pages = {key: (label, target) for key, label, target in NAV_PAGES}
 
-            def _item(key: str) -> None:
-                label, target = pages[key]
-                shown = f"{label}  \u00b7  {unread}" if key == "scheduled" and unread else label
-                if st.button(shown, key=f"nav_{key}", disabled=(key == current)):
-                    st.switch_page(target)
+    def _item(key: str, full: bool = False) -> None:
+        label, target = pages[key]
+        shown = f"{label}  ·  {unread}" if key == "scheduled" and unread else label
+        if st.button(shown, key=f"nav_{key}", disabled=(key == current), use_container_width=full):
+            st.switch_page(target)
 
-            for key in NAV_MAIN:
-                _item(key)
-            with st.expander("More", expanded=current in NAV_MORE):
-                for key in NAV_MORE:
-                    _item(key)
-        _account_card()
+    with st.container(key="topnav", horizontal=True, vertical_alignment="center"):
+        html(f'<div class="tn-brand"><div class="tn-logo">{_LOGO_MARK}</div>Silt</div>')
+        _item("home")
+        _item("overview")
+        for gid, gname, keys in NAV_GROUPS:
+            on = current in keys
+            with st.container(key=f"tn_on_{gid}" if on else f"tn_{gid}"):
+                with st.popover(gname):
+                    for k in keys:
+                        _item(k, full=True)
+        _account_menu()
 
 
 def require_active_team(title: str = "") -> None:

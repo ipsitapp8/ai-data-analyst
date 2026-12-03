@@ -21,3 +21,12 @@ html body .stApp [class*="st-key-home_ctas"] button[kind="primary"] p { color: #
 html body .stApp [class*="st-key-home_ctas"] button[kind="primary"]:hover { background: #6B73E6 !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"] { background: rgba(255,255,255,.04) !important; border: 1px solid rgba(255,255,255,.14) !important; color: #fff !important; border-radius: 999px !important; box-shadow: none !important; }
 html body .stApp [class*="st-key-home_ctas"] button[kind="secondary"]:hover { background: rgba(255,255,255,.08) !important; }
+
+/* Resend-style hero: large serif headline fading from white to grey, a one-line mono eyebrow; section titles in serif too */
+html body .stApp .stMain:has(.hm-scope) .h-badge { white-space: nowrap !important; flex-wrap: nowrap !important; }
+html body .stApp .stMain:has(.hm-scope) :is(.h-hero, .h-how-title, .h-feat-title, .h-stage-title) { font-family: "Newsreader", Georgia, serif !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero { font-size: clamp(3rem, 5.6vw, 4.9rem) !important; font-weight: 500 !important; letter-spacing: -.03em !important; line-height: 1.02 !important;
+  background: linear-gradient(180deg, #fff 35%, rgba(255,255,255,.55) 100%) !important; -webkit-background-clip: text !important; background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero span { -webkit-text-fill-color: #B9BEFA !important; color: #B9BEFA !important; background: none !important; font-style: italic !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero span { font-family: "Newsreader", Georgia, serif !important; }
+html body .stApp .stMain:has(.hm-scope) .h-hero { font-size: clamp(2.8rem, 4.7vw, 4.4rem) !important; }

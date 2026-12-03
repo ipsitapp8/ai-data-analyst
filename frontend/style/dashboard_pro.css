@@ -20,7 +20,7 @@
 .stApp .stMain:not(:has(.iv-scope, .wx-scope, .hm-scope)) [data-testid="stMainBlockContainer"] {
   background: var(--dp-surface) !important; border: 1px solid var(--dp-line) !important; border-radius: 14px !important;
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important; box-shadow: none !important;
-  margin: 64px auto 28px auto !important; padding: 30px 34px 36px 34px !important;
+  margin: 24px auto 28px auto !important; padding: 30px 34px 36px 34px !important;
 }
 
 /* one font, sized like a business tool */
