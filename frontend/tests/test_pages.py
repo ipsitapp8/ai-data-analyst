@@ -1586,3 +1586,29 @@ def test_investigations_page_end_to_end_on_an_uploaded_dataset_with_a_new_segmen
     text = text_of(found) + text_of(evidence)
     assert "vendor = Brightline" in text and "new in the comparison period" in text and "Plausible contributor" in text
     assert "% confident" not in text and "n/a against" not in text
+
+
+def test_what_if_ask_shows_questions_errors_and_start_over_without_stale_results(api, ws):
+    # end-to-end validation 2026-12-03 (headless AppTest; not a browser): each answer replaces the last one
+    at = _unit_economics(healthy(page("14_What_If.py", ws)))           # 20 x 1000 - 12 x 1000 - 3000 = 5000 profit
+
+    def ask(q):
+        at.text_input(key="ask_text_unit_economics").set_value(q).run()
+        at.button(key="ask_go").click().run()
+        return text_of(at)
+
+    first = ask("What if price increases by 10%?")                      # 22 x 1000 - 12000 - 3000 = 7000
+    assert "7,000" in first and not at.warning
+    ask("What if price increases by 10% and decreases by 5%?")
+    assert any("changed twice" in w.value for w in at.warning), "a contradiction is asked, not resolved"
+    assert at.session_state["ask_last_unit_economics"]["status"] == "clarify", "the earlier success is not what is shown"
+    assert not at.session_state["ask_last_unit_economics"].get("result")
+    ask("What if unit cost falls by 40?")                               # 12 - 40 < 0: the backend refuses it
+    healthy_except_expected(at)
+    assert any("could not be answered" in e.value and "below 0" in e.value for e in at.error)
+    assert not at.warning, "the earlier question is not left on screen after a failed ask"
+    ask("Increase price by 10% twice")
+    assert any("+21%" in w.value and "+20%" in w.value for w in at.warning)
+    at.button(key="ask_reset").click().run()
+    healthy(at)
+    assert not at.warning and "ask_last_unit_economics" not in at.session_state

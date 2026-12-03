@@ -50,7 +50,7 @@ visualise visualize visualisation visualization draw give share result results t
 period periods quarter quarters days weeks months years please across everyone everybody across then after
 start begin short calculate calculating compute computing identify identifying determine find finding figure work
 display provide produce generate create report analyse analyze analysis assess evaluate review highlight name return
-performing""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}) - {"sales"}
+performing between among against within""".split()) | UNIT_WORDS | {"dollar", "usd", "eur", "euro", "rupee", "pound", "yen", "money"}) - {"sales"}
 _PRON = re.compile(r"\b(he|she|him|her|his|hers|they|them|their|it|its|this person|that person)\b", re.I)
 _SUMMARY = re.compile(r"\b(summary|summari[sz]e|overview|describe (?:the |this |my )?(?:data(?:set)?|file|table)|"
                       r"description of (?:the |this |my )?(?:data(?:set)?|file|table)|what(?:'s| is) in (?:the |this )?"
@@ -88,7 +88,7 @@ def subsegments(seg: str) -> list[str]:
     for x in pieces:
         joins_compared = bool(groups) and re.fullmatch(r"\s*(?:compare|comparing|between)\s+\S+(?:\s+\S+)?\s*", groups[-1], re.I) \
             and not _TASK_VERB.match(x)       # "compare regions and identify the best one": two tasks, not two values
-        if not groups or (_TASK.search(x) and _TASK.search(groups[-1]) and not joins_compared):
+        if not groups or ((_TASK.search(x) or _TASK_VERB.match(x)) and _TASK.search(groups[-1]) and not joins_compared):
             groups.append(x.strip())
         else:
             groups[-1] += " and " + x.strip()
@@ -151,8 +151,8 @@ class Deliverable:
             "target_check": f"Target check: {self.target_text()}" + (f" for {who}" if who else ""),
             "pace": f"Required {'pace per ' + self.pace_unit if self.pace_unit else 'pace'} to reach {self.target_text()}" + (f" for {who}" if who else ""),
             "forecast": f"Forecast of {m}" + (f" for {who}" if who else "") + (f", next {self.horizon} period(s)" if self.horizon else ""),
-            "compare": f"Comparison of {m} between " + (" and ".join(map(str, self.groups)) if self.groups else
-                                                         f"{self.group_by or 'groups'}") + (f" for {who}" if who else ""),
+            "compare": f"Comparison of {m} " + (("between " + " and ".join(map(str, self.groups))) if self.groups else
+                                                 f"across {self.group_by or 'groups'}") + (f" for {who}" if who else ""),
             "growth": f"Growth of {m}" + (f" by {self.group_by}" if self.group_by else "") + (f" for {who}" if who else ""),
             "correlation": f"Correlation between {' and '.join(map(str, self.measures))}",
             "chart": "Chart",
@@ -498,7 +498,8 @@ def _named_group(seg: str, df: pd.DataFrame, prof: dict, exclude=()) -> str | No
 
 def _which_measure(what: str, prof: dict, stray: list) -> str:
     opts = [c for c in prof["measures"] if not _code_named(c)
-            and (prof.get("roles") or {}).get(c, {}).get("role") not in ("identifier", "year")][:6]
+            and (prof.get("roles") or {}).get(c, {}).get("role") not in ("identifier", "year")][:12]  # every measure
+    # a short list that cut off the measure the user meant (total_bill_inr, 7th of 7) is not a choice
     said = f"“{' '.join(stray)}” is not a column, and " if stray else ""
     return (f"{said}no measure was named to {what}. Which one should I use? Options: "
             + ", ".join(f"`{c}`" for c in opts) + ". I haven't picked one for you.")
@@ -572,19 +573,26 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             # the leading scope applies to every listed item that names none of its own
             subs = [x if (_entities(x, index) or i == 0) else f"for {lead.group(1)}: {x}" for i, x in enumerate(subs)]
         own = [measures_in(x, df, prof) for x in subs]
+        own_ents = [_entities(x, index) for x in subs]
         for i, x in enumerate(subs):
             share = own[i] or next((m for m in own[i + 1:] if m), None) or next((m for m in reversed(own[:i]) if m), None)
-            units.append((order, x, share or [], pending_cond if i == 0 else None, seg))
+            # "the average, median and maximum total bill for Delhi": a bare statistic in the list takes the scope of the
+            # item it takes its measure from -- one request, one scope -- unless it says "overall" for itself
+            src = None if own[i] else next((j for j in list(range(i + 1, len(subs))) + list(range(i - 1, -1, -1))
+                                            if own[j]), None)
+            sents = own_ents[src] if (src is not None and not own_ents[i] and own_ents[src] and stat_words(x)
+                                      and not re.search(r"\b(?:overall|all|every|whole|entire|everyone)\b", x, re.I)) else {}
+            units.append((order, x, share or [], pending_cond if i == 0 else None, seg, sents))
         pending_cond = None
     sent_entities: dict = {}
-    for order, seg, shared, cond0, whole in units:
+    for order, seg, shared, cond0, whole, shared_ents in units:
         low = seg.lower()
         cond = cond0
         cm = _COND.match(seg)
         if cm:
             cond = cm.group(1).lower() if cm.group(1).lower() in ("yes", "so", "not", "no") else cm.group(0).strip(" ,")
             cond = {"so": "yes"}.get(cond, cond)
-        ents = _entities(seg, index)
+        ents = _entities(seg, index) or dict(shared_ents)
         from_ctx = False
         if not ents and _PRON.search(seg) and last_entities:
             ents, from_ctx = dict(last_entities), True
@@ -636,15 +644,28 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             made.append(add("summary", seg, order, output="text"))
         # statistics (each word its own deliverable)
         stat_hits = []
+        named_total = []
         for rx, agg in STATS:
             for m in re.finditer(rx, seg, re.I):
+                nxt = re.match(r"\s+([a-z]+)", seg[m.end():], re.I)
+                if agg == "sum" and nxt and any(str(c).lower().startswith(f"{m.group(0).lower()}_{nxt.group(1).lower()[:4]}")
+                                                for c in prof["measures"]):
+                    named_total.append((m.start(), agg))
+                    continue
                 stat_hits.append((m.start(), agg))
+        # "the maximum total bill" names the column total_bill_inr: not a request for a sum as well. With no other
+        # statistic ("the total bill for Delhi") the word is the only one asked for, and it stays.
+        if not stat_hits:
+            stat_hits = named_total
         stat_hits.sort()
         seen_aggs = []
         is_rank = bool(_RANK.search(seg))
+        # "compare average revenue between East and West": one comparison of the named groups, not one statistic each
+        cmp_listed = bool(_COMPARE.search(seg)) and not is_rank and \
+            any(isinstance(v, list) and len(v) >= 2 for v in ents.values())
         group = _group_col(seg, df, prof, exclude=tuple(ents))
         for _, agg in stat_hits:
-            if agg in seen_aggs or (is_rank and agg in ("max", "min")):
+            if agg in seen_aggs or (is_rank and agg in ("max", "min")) or (cmp_listed and agg in ("avg", "sum", "median")):
                 continue
             if agg in ("avg", "sum") and (_PACE.search(seg) or (t_val is not None and not statement and _TARGET_Q.search(seg))):
                 continue                     # "need to average 75 a week": the pace, not a statistic
@@ -684,7 +705,10 @@ def extract(message: str, df: pd.DataFrame) -> list[Deliverable]:
             n = _num(rm.group(1) or rm.group(2) or "") if (rm.group(1) or rm.group(2)) else None
             direction = "asc" if (rm.group(2) or re.search(r"\b(lowest|least|worst|bottom)\b", low)) else "desc"
             gcol = group or _people_col(df, prof)
-            ms = meas or ([] if (stray or named_other) else (ctx_measures or _sole_measure(prof)))
+            blocked = stray or [c for c in named_other if c != gcol]
+            # "the best-performing region" names no measure: performance is not borrowed from another clause
+            undefined = bool(re.search(r"\bperform\w*\b", low)) and not meas
+            ms = meas or ([] if (blocked or undefined) else (ctx_measures or _sole_measure(prof)))
             agg = next((a for _, a in stat_hits if a in ("avg", "sum", "median")), None)
             prev = next((x for x in reversed(out) if x.kind == "breakdown" and x.group_by == gcol), None)
             if agg is None and prev is not None:
@@ -858,8 +882,8 @@ def _merge_duplicates(ds: list[Deliverable]) -> list[Deliverable]:
                 d.horizon if d.kind == "forecast" else None, d.pace_unit)
     keep, alias, seen = [], {}, {}
     for d in ds:
-        if d.kind in ("chart", "unparsed"):
-            keep.append(d)
+        if d.kind in ("chart", "unparsed", "clarify"):
+            keep.append(d)                    # two open questions are two questions, never merged into one
             continue
         k = key(d)
         if k in seen:
@@ -954,8 +978,10 @@ def is_compound(ds: list[Deliverable]) -> bool:
 _FU_TARGET = re.compile(r"\b(?:what if|suppose|and if|with|try|instead of)\b[^?]*?\b(?:target|goal|quota|benchmark|budget)"
                         r"\b[^\d?]*?(\d[\d,]*(?:\.\d+)?)|\b(?:try|use|make it)\s+(\d[\d,]*(?:\.\d+)?)\s*(?:instead)?\b", re.I)
 _FU_SAME = re.compile(r"^\s*(?:now\s+|ok,?\s+|and\s+)?(?:do\s+|show\s+)?(?:the\s+)?same\s+(?:thing\s+)?(?:for|with)\s+(.+?)"
-                      r"(?:\s+please)?[?.!]*\s*$|^\s*(?:and\s+)?(?:what|how)\s+about\s+(.+?)[?.!]*\s*$|^\s*and\s+(?:for\s+)?(.+?)\?\s*$",
-                      re.I)
+                      r"(?:\s+please)?[?.!]*\s*$|^\s*(?:and\s+)?(?:what|how)\s+about\s+(.+?)[?.!]*\s*$|^\s*and\s+(?:for\s+)?(.+?)\?\s*$|"
+                      # "now only Mumbai", "just for Delhi", "for Pune instead": one value in place of the previous one
+                      r"^\s*(?:now\s+|ok,?\s+|and\s+|but\s+)?(?:only|just)\s+(?:for\s+|in\s+|from\s+)?(.+?)(?:\s+instead)?"
+                      r"[?.!]*\s*$|^\s*(?:now\s+)?(?:for|in)\s+(.+?)\s+instead[?.!]*\s*$", re.I)
 _FU_ALL = re.compile(r"\b(everyone|everybody|all of them|overall|whole (?:dataset|data|table|company)|all \w+ together|"
                      r"across (?:all|every\w*)|for all|all (?:the )?(?:records|rows|data)|(?:entire|full) (?:dataset|data|table)|"
                      r"(?:remove|removed|drop|dropped|clear|cleared|lift|without|no|ignore)\s+(?:the\s+|any\s+|that\s+)?"
@@ -998,9 +1024,13 @@ def _find_value(text: str, df: pd.DataFrame, prefer: list | None = None):
 def followup_edit(message: str, prev: list[Deliverable], df: pd.DataFrame) -> tuple[list[Deliverable], str] | None:
     """The previous request with ONE explicit change carried out, or None. What changed and what was kept is said."""
     import copy
-    base = [copy.deepcopy(d) for d in prev if d.kind not in ("unparsed", "clarify")]
-    if not base:
+    base = [copy.deepcopy(d) for d in prev]
+    if not any(d.kind not in ("unparsed", "clarify") for d in base):
         return None
+    for d in base:
+        if d.kind in ("unparsed", "clarify", "chart") or d.status in ("needs_input", "failed", "blocked"):
+            d.status = "planned"          # every requested item is accounted for again -- re-run, or re-asked
+        d.status, d.validation = "planned", None
     prev_cols = [c for d in base for c in d.entities]
     m = _FU_TARGET.search(message)
     if m and any(d.kind in ("target_check", "pace", "forecast") and d.target is not None for d in base):
@@ -1091,8 +1121,8 @@ def followup_edit(message: str, prev: list[Deliverable], df: pd.DataFrame) -> tu
         if hit:
             col, val = hit
             for d in base:
-                if d.kind == "summary":
-                    continue
+                if d.kind == "summary" or (d.group_by == col and d.kind in ("compare", "ranking", "breakdown", "clarify")):
+                    continue              # a comparison ACROSS that column stays across it ("same for East")
                 if col in d.entities or not d.entities or set(d.entities) & set(prev_cols):
                     d.entities = {**{k: v for k, v in d.entities.items() if k != col and k not in prev_cols}, col: val}
                     d.entity_from_context = False

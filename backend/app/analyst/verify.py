@@ -19,6 +19,7 @@ The data rules are the same as the program's (one policy): exact duplicates are 
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -382,8 +383,74 @@ def _scope_select(scope: dict | None) -> dict:
     return sel
 
 
+_SCENARIO_TOOLS = {"column_change", "multi_column_change", "scenario_service"}
+
+
+def _check_scenario(call: dict, df: pd.DataFrame, scope: dict | None) -> tuple[str, list[dict]]:
+    """A hypothetical result checked a second way. Data-column changes are recomputed here with plain pandas from the
+    records and the changes asked for (not with app/analyst/scenario.py); the What-If service's result carries the
+    service's own independent recomputation (app/scenario_verify.py), whose status is taken as it is -- never upgraded."""
+    tool, a, r = call.get("tool"), call.get("args") or {}, call.get("result") or {}
+    name = "independent recomputation of the hypothetical figures"
+    if tool == "scenario_service":
+        st = (r.get("verification") or {}).get("status")
+        if st == "verified":
+            return "verified", [{"check": name, "ok": True, "line": "_Verification: ✓ the what-if arithmetic was "
+                                 "recomputed independently by the What-If service's separate check and matches._",
+                                 "detail": "the What-If service recomputed every output a second way and it matches"}]
+        if st == "failed":
+            return "failed", [{"check": name, "ok": False, "detail": "the What-If service's independent check failed"}]
+        return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified (the "
+                                                f"What-If service's own check reports: {st or 'no result'})"}]
+    if _scope_select(scope):
+        return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified (a "
+                                                "scenario on a subset of the records is not recomputed here)"}]
+    changes = a.get("changes") or [{"column": a.get("column"), "change_pct": a.get("change_pct")}]
+    rows = {c["column"]: c for c in (r.get("changes") or [])} if tool == "multi_column_change" else {
+        a.get("column"): {"observed": (r.get("observed") or {}).get("total"),
+                          "hypothetical": (r.get("hypothetical") or {}).get("total")}}
+    bad, want = [], {}
+    for ch in changes:
+        col = ch.get("column")
+        if col not in df.columns or col not in rows:
+            return "not independently verified", [{"check": name, "ok": True, "detail": "not independently verified "
+                                                    f"(the result has no figure for {col})"}]
+        x = pd.to_numeric(df[col], errors="coerce")
+        x = x[np.isfinite(x)]
+        base = float(x.sum())
+        if ch.get("change_pct") is not None:
+            hyp = base * (1 + float(ch["change_pct"]) / 100)
+        elif ch.get("scope") == "each":
+            hyp = base + float(ch["absolute"]) * len(x)
+        else:
+            hyp = base + float(ch["absolute"])
+        want[col] = (base, hyp)
+        for what, got, exp in (("observed", rows[col].get("observed"), base), ("hypothetical", rows[col].get("hypothetical"), hyp)):
+            if got is None or not math.isclose(float(got), exp, rel_tol=1e-9, abs_tol=1e-6):
+                bad.append(f"{what} total of {col}: shown {got}, recomputed {exp:.6g}")
+    dv = r.get("derived")
+    if dv:
+        m = re.match(r"profit = total (.+) − total (.+?);", dv.get("formula", ""))
+        if m:
+            rev, cost = m.group(1), m.group(2)
+            base_of = lambda c: float(pd.to_numeric(df[c], errors="coerce").replace([np.inf, -np.inf], np.nan).sum())
+            r0, c0 = want.get(rev, (base_of(rev), base_of(rev))), want.get(cost, (base_of(cost), base_of(cost)))
+            for what, exp in (("observed", r0[0] - c0[0]), ("hypothetical", r0[1] - c0[1])):
+                got = (dv.get("profit") or {}).get(what)
+                if got is None or not math.isclose(float(got), exp, rel_tol=1e-9, abs_tol=1e-6):
+                    bad.append(f"{what} profit: shown {got}, recomputed {exp:.6g}")
+    if bad:
+        return "failed", [{"check": name, "ok": False, "detail": "; ".join(bad)}]
+    return "verified", [{"check": name, "ok": True, "line": "_Verification: ✓ the observed and hypothetical totals"
+                         + (" and the recomputed profit" if dv else "") + " were recomputed independently with pandas "
+                         "from your data and the stated changes, and match._",
+                         "detail": "totals recomputed with pandas from the records and the stated changes"}]
+
+
 def _tool_claim(call: dict, scope: dict | None) -> dict:
     tool, a, r = call.get("tool"), call.get("args") or {}, call.get("result") or {}
+    if tool in _SCENARIO_TOOLS:
+        return {"scenario": call}
     pol = {"valid": True, "duplicates": "keep"}               # the one validity policy (scope.valid_records)
     if tool == "compute_metric" and a.get("aggregation") in _AGG:
         sel = _select_from_filters(a.get("filters"))
@@ -447,7 +514,9 @@ def _calc_claim(memory: dict) -> dict:
     own = [e for e in spec.get("exclude") or [] if not re.search(r"duplicate\(\)|<\s*0\b|isnull\(|hours_between",
                                                                   e.get("where", ""))]
     if own and not all(e.get("scope") for e in own):
-        return {"unverifiable": "a condition of the calculation's own (" + "; ".join(e.get("where", "") for e in own)[:80] + ")", "requirements": reqs}
+        return {"unverifiable": "a condition of the calculation's own: records where " + "; ".join(e.get("where", "")
+                                                                                                    for e in own)[:80]
+                + " were left out", "requirements": reqs}
     aggs = spec.get("aggregate") or {}
     prim = (lc.get("meta") or {}).get("primary")
     if prim and prim not in aggs:
@@ -705,6 +774,11 @@ def check_answer(message: str, df: pd.DataFrame | None, out: dict, scope: dict |
                                "detail": f"the question asks for {how}" + (f" by {req.group}" if req.group else "")
                                          + f", but the answer is a {cl['other_analysis'].replace('_', ' ')} result"})
                 continue
+        if "scenario" in cl:
+            st_, ch_ = _check_scenario(cl["scenario"], df, scope)
+            statuses.append(st_)
+            checks += ch_
+            continue
         if "direct" in cl:
             st_, ch_ = _direct_check(cl["direct"], df, scope)
             statuses.append(st_)

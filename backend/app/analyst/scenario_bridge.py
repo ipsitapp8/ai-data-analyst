@@ -177,5 +177,7 @@ def try_answer(message: str, df: pd.DataFrame, memory: dict, filename: str | Non
     compact = None
     if result:
         compact = {k: result[k] for k in ("kind", "status", "model", "primary_output", "message") if k in result}
+        # the service's own independent check travels with the result: the answer's verification line reads it
+        compact["verification"] = {"status": ver or "not run"}
     return {"answer": answer, "plan": {"type": "scenario", "model": model, "action": (out.get("intent") or {}).get("action"), "mapping": mapping},
             "calls": [{"tool": "scenario_service", "status": "ok", "result": compact or {}}], "notes": notes, "details": details}

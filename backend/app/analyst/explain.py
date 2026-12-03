@@ -393,11 +393,16 @@ def _scenario(r):
     return "\n".join([
         f"**Scenario: change the budget by {r['change_pct']:+g}% ({r['scope']})**", "",
         f"Baseline: spend {f(r['baseline_spend'])}, revenue {f(r['baseline_revenue'])}, ROI {f(r['baseline_roi'], pct=True)}.",
-        f"New spend: {f(r['new_spend'])} (extra {f(r['extra_spend'])}).", "",
-        "| assumption | revenue | profit | ROI |", "|---|---:|---:|---:|",
+        (f"New spend: {f(r['new_spend'])} (extra {f(r['extra_spend'])})." if r["extra_spend"] >= 0 else
+         f"New spend: {f(r['new_spend'])} ({f(-r['extra_spend'])} less)."), "",
+        # "profit" here is revenue minus this spend only -- other costs in the data are not part of it, so it is named so
+        "| assumption | revenue | revenue − spend | ROI |", "|---|---:|---:|---:|",
         f"| {a['assumption']} | {f(a['revenue'])} | {f(a['profit'])} | {f(a['roi'], pct=True)} |",
         f"| {b['assumption']} | {f(b['revenue'])} | {f(b['profit'])} | {f(b['roi'], pct=True)} |", "",
-        f"To break even on the extra spend, it must bring at least {f(r['break_even_extra_revenue'])} of extra revenue.",
+        (f"To break even on the extra spend, it must bring at least {f(r['break_even_extra_revenue'])} of extra revenue."
+         if r["extra_spend"] >= 0 else
+         f"The cut saves {f(-r['extra_spend'])} of spend; it leaves revenue − spend higher only if revenue falls by less "
+         f"than that."),
         f"\n_{r['caveat']}_"])
 
 

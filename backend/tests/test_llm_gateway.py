@@ -410,7 +410,10 @@ def test_a_slow_primary_leaves_the_fallback_only_the_remaining_budget_and_never_
     assert providers.calls["llama"] == [], "no attempt is started without time to finish it"
     assert [f["kind"] for f in e.value.failures] == ["network", "no_time"]
     assert providers.clock.t - start <= 60.0
-    assert providers.calls["gemini"][0]["timeout"] == pytest.approx(60.0), "per-attempt timeout cut to the budget"
+    # cut to the budget less the time kept back for the backup (2026-12-03: a live Gemini 504 after 74 s, then 41 s,
+    # used a 120 s budget and Groq was never tried); the reserve is config.LLM_FALLBACK_RESERVE_SECONDS
+    assert providers.calls["gemini"][0]["timeout"] == pytest.approx(60.0 - config.LLM_FALLBACK_RESERVE_SECONDS), \
+        "per-attempt timeout cut to the budget, less the backup's reserve"
 
 
 def test_retries_stop_when_the_budget_is_spent(providers, monkeypatch):

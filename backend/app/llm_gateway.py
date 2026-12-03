@@ -321,9 +321,10 @@ class Deadline:
     def fits(self, seconds: float) -> bool:
         return self.remaining() >= seconds
 
-    def attempt_timeout(self, provider_timeout: float) -> float:
-        """The timeout for one attempt: the provider's own, cut to what is left of the budget."""
-        return max(1.0, min(float(provider_timeout), self.remaining()))
+    def attempt_timeout(self, provider_timeout: float, reserve: float = 0.0) -> float:
+        """The timeout for one attempt: the provider's own, cut to what is left of the budget -- less ``reserve``, the
+        time kept back for a backup provider, so one slow failure (a 504 after 74 s) cannot leave the backup no time."""
+        return max(1.0, min(float(provider_timeout), self.remaining() - max(0.0, reserve)))
 
 
 _attempt_timeout: ContextVar[float | None] = ContextVar("llm_attempt_timeout", default=None)

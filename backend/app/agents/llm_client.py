@@ -601,7 +601,9 @@ def _try_gemini(kwargs: dict, deadline: "llm_gateway.Deadline", failures: list[s
             break
         started = time.monotonic()
         try:
-            with llm_gateway.attempt_timeout(deadline.attempt_timeout(config.GEMINI_REQUEST_TIMEOUT_SECONDS)):
+            with llm_gateway.attempt_timeout(deadline.attempt_timeout(
+                    config.GEMINI_REQUEST_TIMEOUT_SECONDS,
+                    reserve=config.LLM_FALLBACK_RESERVE_SECONDS if backup else 0.0)):
                 out = call_tool_gemini(**kwargs)
             llm_gateway.note_success("gemini", _elapsed_ms(started), fallback=fallback)
             breaker.succeeded("gemini", config.GEMINI_MODEL)
