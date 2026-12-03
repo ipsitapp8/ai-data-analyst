@@ -243,9 +243,11 @@ with st.container(key="home_hero"):
             _chips()
         html('<div class="h-proof"><span>Runs in a secure sandbox</span><span>Every number verified</span>'
              '<span>Fully auditable</span></div>')
-        html('<div class="h-lede" style="margin-top:18px;"><b>New here? Three steps.</b> '
-             '1. Upload a CSV or Excel file on <em>Datasets</em>. 2. Ask a question on <em>Analyses</em>, or chat on <em>Silt Copilot</em>. '
-             '3. Read the answer, with its checks, on <em>Dashboards</em> and <em>Reports</em>.</div>')
+        html('<div class="h-start"><div class="h-start-title">New here? Three steps.</div><ol class="h-start-steps">'
+             '<li><b>01</b><span>Upload a CSV or Excel file on <em>Datasets</em>.</span></li>'
+             '<li><b>02</b><span>Ask a question on <em>Analyses</em>, or chat on <em>Silt Copilot</em>.</span></li>'
+             '<li><b>03</b><span>Read the answer, with its checks, on <em>Dashboards</em> and <em>Reports</em>.</span></li>'
+             '</ol></div>')
     with right:
         with st.container(key="home_stage"):
             st.iframe(SCENE_HTML, height=470)   # canvas scene; cards below float over it
