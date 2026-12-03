@@ -17,7 +17,7 @@ import json
 import os
 import uuid
 
-from app import config, dashboard_requests, memory, provenance, runtime, verification
+from app import config, dashboard_requests, memory, provenance, recheck, runtime, verification
 from app.agents import llm_client, offline, prompts
 from app.agents.state import AgentState, update_stage
 from app.database import SessionLocal
@@ -162,13 +162,31 @@ def verify_node(state: AgentState) -> dict:
     update_stage(question_id, "verifying", "Checking every figure against the computed results")
     draft = state["draft"]
     dataset_ev = dataset_evidence_for(question_id)
+    unavailable = state.get("ai_unavailable")
+    critic = critic_info(state)
+    # No writer, but the figures do not need one: each is repeated from the dataset itself where its label names a
+    # calculation, and the restated text is a fixed template (its numbers are still checked against the results).
+    structured = None
+    if unavailable:
+        structured = recheck.structured_for(
+            draft["kpis"], offline.frame_of(state["csv_path"]), draft.get("raw_values"),
+            keep_unrecognised=not (critic and critic.get("ran")))
     records = verification.build_evidence(
         kpis=draft["kpis"], charts=draft["charts"], narrative=draft["narrative"],
         narrative_element_id=draft["narrative_element_id"], steps=steps_index(state["step_results"]),
-        critic=critic_info(state), dataset=dataset_ev,
-        question_text=(offline.described(state, state["step_results"]) if state.get("ai_unavailable")
-                       else state["question_text"]),
+        critic=critic, dataset=dataset_ev,
+        question_text=(offline.described(state, state["step_results"]) if unavailable else state["question_text"]),
+        structured=structured, templated_narrative=bool(unavailable),
     )
+    if unavailable:
+        for record in records:
+            if record["claim_type"] == "narrative":
+                record["metric"] = {"source": "fixed_template", "ai_narrative": "unavailable",
+                                    "reason": offline.reason(unavailable)}
+        ledger = offline.step_ledger(state.get("plan") or [], state["step_results"], unavailable)
+        completeness = verification.analysis_completeness_record(ledger)
+        if completeness:
+            records.append(completeness)
     failed = verification.has_required_failure(records)
     runtime.record_event("verification", "evidence", {**verification.summarize(records), "required_failure": failed})
     return {"evidence": records, "dataset_evidence": dataset_ev, "verification_failed": failed,

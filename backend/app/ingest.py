@@ -156,6 +156,21 @@ def _is_exported_index(name, s: pd.Series) -> bool:
     return start in (0, 1) and bool((v.reset_index(drop=True) == pd.Series(range(start, start + len(v)))).all())
 
 
+def stored_index_column(df: pd.DataFrame) -> str | None:
+    """The exported row-index column of a dataset stored before upload cleaning dropped it, or None.
+
+    Older uploads kept the unnamed first column under the name pandas or Silt gave it ("Unnamed: 0", then "column_1").
+    It is only called an index when it is the first of several columns, has that automatic name, and holds exactly the
+    row positions 0, 1, 2, ... or 1, 2, 3, ... Any named column ("id", "customer_id", "rank") is the user's data and is
+    never touched, however sequential it looks; so is a column_1 whose values are anything but the row positions."""
+    if len(df.columns) < 2:
+        return None
+    first = str(df.columns[0])
+    if first != "column_1" and not first.startswith("Unnamed:"):
+        return None
+    return first if _is_exported_index("", df[df.columns[0]]) else None
+
+
 def _clean_columns(df: pd.DataFrame, notes: list[str]) -> pd.DataFrame:
     empty = [c for c in df.columns if str(c).startswith("Unnamed:") and df[c].isna().all()]
     if empty:

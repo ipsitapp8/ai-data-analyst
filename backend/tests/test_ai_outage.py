@@ -270,7 +270,11 @@ def test_steps_already_computed_are_kept_when_the_model_is_lost_midway(client, s
     providers(LosesTheModel(daily_quota, PIPELINE), Llama(llama_429))
     run = analyse(client, sales, OPEN_QUESTION)
     assert_results_available(run, mentions="Total revenue and row count")
-    assert "Only 1 of 2 planned steps were computed" in run.dashboard["verification_summary"]
+    assert "Incomplete: 1 of 2 planned steps were computed" in run.dashboard["verification_summary"]
+    plan = run.dashboard["analysis_completeness"]
+    assert plan["complete"] is False and plan["planned"] == 2 and plan["computed"] == 1
+    assert [m["step_index"] for m in plan["missing"]] == [1] and plan["missing"][0]["reason"]
+    assert run.dashboard["verdict_state"] != "VERIFIED"
     assert run.question.status == "unverified"
 
 

@@ -344,6 +344,25 @@ def replace_dataset_data(
     return _dataset_out(db, dataset)
 
 
+@app.post("/api/datasets/{dataset_id}/clean-index")
+def clean_dataset_index(
+    dataset_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    team: Team = Depends(get_current_team),
+):
+    """Drop a confirmed exported row-index column from a dataset stored before upload cleaning existed, as a new
+    version (the original version and earlier analyses are kept). Does nothing to an id column or any named column."""
+    from app import dataset_cleanup
+    dataset = db.get(Dataset, dataset_id)
+    if not dataset or dataset.team_id != team.id:
+        raise HTTPException(404, "Dataset not found")
+    out = dataset_cleanup.clean_stored_index(db, dataset)
+    if out["cleaned"]:
+        _after_new_version(db, dataset, latest_version(db, dataset))
+    return {**out, "dataset": _dataset_out(db, dataset).model_dump(mode="json")}
+
+
 @app.get("/api/datasets/{dataset_id}", response_model=DatasetProfile)
 def get_dataset(
     dataset_id: int,
@@ -577,8 +596,15 @@ def get_dashboard(
     evidence_rows = db.query(EvidenceRecord).filter_by(dashboard_id=dash.id).all()
     evidence_by_element = {e.element_id: e.status for e in evidence_rows if e.element_id}
     evidence_counts: dict[str, int] = {}
+    by_type: dict[str, dict] = {}
     for e in evidence_rows:
         evidence_counts[e.status] = evidence_counts.get(e.status, 0) + 1
+        row = by_type.setdefault(e.claim_type, {"claims": 0})
+        row["claims"] += 1
+        row[e.status] = row.get(e.status, 0) + 1
+    plan_record = next((e for e in evidence_rows if e.claim_type == "analysis_completeness"), None)
+    narrative_record = next((e for e in evidence_rows if e.claim_type == "narrative"), None)
+    ai_narrative = (narrative_record.metric_json or {}).get("ai_narrative") if narrative_record else None
     return DashboardResponse(
         id=dash.id,
         question_id=question_id,
@@ -594,7 +620,9 @@ def get_dashboard(
                "evidence_status": evidence_by_element.get(k.get("element_id"))} for k in dash.kpis_json],
         charts=[{**c, "flagged": c.get("element_id") in flagged,
                  "evidence_status": evidence_by_element.get(c.get("element_id"))} for c in dash.charts_json],
-        evidence_summary={"claims": len(evidence_rows), **evidence_counts},
+        evidence_summary={"claims": len(evidence_rows), **evidence_counts, "by_type": by_type},
+        analysis_completeness=(plan_record.metric_json or {}) if plan_record else {},
+        ai_narrative=ai_narrative or "available",
         narrative_evidence_status=evidence_by_element.get(narr_element_id),
         route=question.route,
         dataset_fingerprint=version.content_sha256 if version else None,

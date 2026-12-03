@@ -14,6 +14,7 @@ from api_client import (ApiError, ask_question, chat_dashboard, compare_question
                         rerun_question, reset_chart_view, revoke_share, save_chart_view)
 from style.theme import (
     DASHBOARD_COLORWAY,
+    status_breakdown_lines,
     dashboard_chart,
     chart_card_css,
     require_active_team,
@@ -184,6 +185,9 @@ with st.expander(
     f"Evidence and reproducibility — {_ev.get('verified', 0)} of {_ev.get('claims', 0)} claims fully verified"
     if _ev.get("claims") else "Evidence and reproducibility"
 ):
+    # each kind of claim on its own: figures, charts, narrative, and whether the plan was completed
+    for _line in status_breakdown_lines(dash):
+        html(f'<div class="ds-row-meta">{esc(_line)}</div>')
     ev_tab, repro_tab, compare_tab = st.tabs(["Evidence", "Run record", "Rerun and compare"])
     with ev_tab:
         try:
@@ -270,6 +274,15 @@ if kpis:
 # ------------------------------------------------------- requested charts --
 # The charts the question named, and whether each was built (app/dashboard_requests.py). A missing one is listed with
 # its reason; KPI cards and the summary never stand in for it.
+_plan = dash.get("analysis_completeness") or {}
+if _plan and not _plan.get("complete"):
+    with st.container(key="dash_plan_incomplete"):
+        st.warning(f"Analysis incomplete: {_plan.get('computed', 0)} of {_plan.get('planned', 0)} planned steps were "
+                   "computed. The figures below that show a verified mark were each confirmed on their own; the steps "
+                   "listed here are missing from the analysis.")
+        for m in _plan.get("missing") or []:
+            html(f'<div class="ds-row-meta" style="padding:2px 0;">• <b>Step {int(m["step_index"]) + 1}: '
+                 f'{esc(m["description"])}</b> — {esc(m["status"].replace("_", " "))}: {esc(m["reason"])}</div>')
 _comp = dash.get("completeness") or {}
 if _comp.get("requested"):
     with st.container(key="dash_requested"):
@@ -604,6 +617,9 @@ def _narrative_card() -> None:
                         st.rerun()
                 else:
                     html('<span class="ds-flag" title="Flagged by the Critic">⚠️</span>')
+        if dash.get("ai_narrative") == "unavailable":
+            html('<div class="ds-row-meta">AI narrative unavailable. This summary restates the computed figures; '
+                 'it is not an AI interpretation.</div>')
         html(f'<div class="dash-narrative">{esc(dash["narrative"])}</div>')
 
 

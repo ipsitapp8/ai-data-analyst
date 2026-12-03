@@ -210,6 +210,10 @@ class DashboardResponse(BaseModel):
     # the charts the question named and what became of each; completeness = {requested, generated, complete, missing}
     chart_requests: list[dict[str, Any]] = []
     completeness: dict[str, Any] = {}
+    # the plan as a whole: {planned, computed, complete, steps: [...], missing: [{step_index, description, status, reason}]}.
+    # Empty when the run kept no plan (a deterministic route). Separate from every figure's own evidence_status.
+    analysis_completeness: dict[str, Any] = {}
+    ai_narrative: str = "available"          # "unavailable" when no AI wrote the text (it restates computed figures)
     narrative_evidence_status: str | None = None
     route: str | None = None
     dataset_fingerprint: str | None = None
