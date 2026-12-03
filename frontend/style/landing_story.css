@@ -121,7 +121,7 @@ html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tab"][aria-selected="tr
 .stApp:has(.lp-blobs) .tn-frame { position: absolute; left: 50%; top: 50%; width: 56vmin; height: 42vmin; border: 1px solid rgba(255,255,255,.16); border-radius: 3px; transform: translate(-50%,-50%) scale(.3); opacity: 0; animation: tn-zoom 12s linear infinite; }
 .stApp:has(.lp-blobs) .tn-frame:nth-of-type(3) { animation-delay: -3s; } .stApp:has(.lp-blobs) .tn-frame:nth-of-type(4) { animation-delay: -6s; } .stApp:has(.lp-blobs) .tn-frame:nth-of-type(5) { animation-delay: -9s; }
 @keyframes tn-zoom { 0% { transform: translate(-50%,-50%) scale(.25); opacity: 0; } 15% { opacity: .9; } 100% { transform: translate(-50%,-50%) scale(3.2); opacity: 0; } }
-.stApp:has(.lp-blobs) .tn-beam { position: absolute; left: 50%; top: 50%; margin-left: -7px; width: 14px; height: 230px; border-radius: 3px; opacity: 0; animation: tn-fly var(--t, 6s) cubic-bezier(.4,0,.8,1) infinite; animation-delay: var(--d, 0s); }
+.stApp:has(.lp-blobs) .tn-beam { position: absolute; left: 50%; top: calc(50% - 115px); margin-left: -7px; width: 14px; height: 230px; border-radius: 3px; opacity: 0; animation: tn-fly var(--t, 6s) cubic-bezier(.4,0,.8,1) infinite; animation-delay: var(--d, 0s); }
 @keyframes tn-fly { 0% { opacity: 0; transform: rotate(var(--a)) translateY(-62vmin) scaleY(1.7); } 15% { opacity: .95; } 75% { opacity: .75; } 100% { opacity: 0; transform: rotate(var(--a)) translateY(-17vmin) scaleY(.5); } }
 .stApp:has(.lp-blobs) .tb1 { --a: -75deg; --d: 0s; --t: 3.9s; background: linear-gradient(#FFB020, #ff7a00); }
 .stApp:has(.lp-blobs) .tb2 { --a: -15deg; --d: -1.3s; --t: 3.5s; background: linear-gradient(#54A8FF, #2a6bff); }
