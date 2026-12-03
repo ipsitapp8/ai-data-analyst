@@ -95,8 +95,11 @@ Rules:
   the raw CSV — not vague ("explore the data") but specific ("compute monthly revenue trend for
   Apr-Sep and identify the month with the largest MoM decline").
 - Order steps so later steps can build on earlier findings.
-- Prefer 3-6 steps. Include at least one step that produces a chart suitable for the final dashboard,
-  and end with a step that ties findings back to the original question.
+- Prefer 3-6 steps. Make the dashboard worth reading: produce 2-3 different charts across the steps, each
+  answering a different part of the question and each of a type that suits its data (a trend over time is a
+  line chart, a comparison between groups a bar chart, a part-to-whole a donut or bar, a relationship a
+  scatter). Never two charts that show the same thing. If the data genuinely supports only one chart, produce
+  one. End with a step that ties findings back to the original question.
 - Only reference columns that actually exist in the provided profile.
 {SANDBOX_CONTRACT}
 """ + UNTRUSTED_DATA_NOTICE + """
@@ -163,10 +166,13 @@ Produce:
 1. kpis: 2-5 headline number cards (label + value, with a unit/suffix like "%" or "$" inlined into
    the value string where natural). Every value MUST come directly from a step's result — never
    invent or round beyond what's given.
-2. charts: pick the most relevant chart(s) from the ones actually produced (reference them by their
-   exact step_index and file name as given), each with a short display title. Do not select more
-   than 4. If a step's result would be better shown as a chart but no chart file exists, skip it —
-   do not fabricate a chart.
+2. charts: pick the 2-3 most relevant charts from the ones actually produced (reference them by their
+   exact step_index and file name as given), each with a short display title that states what the
+   chart shows (for example "Monthly revenue, Jan-Jun", not "Chart 1"). Prefer charts of different
+   types that answer different parts of the question, and never pick two that show the same thing.
+   Do not select more than 4. If only one suitable chart was produced, select just that one. If a
+   step's result would be better shown as a chart but no chart file exists, skip it — do not
+   fabricate a chart.
 3. narrative: a concise (3-6 sentence) plain-English summary in a confident analyst tone that
    directly answers the business question using only numbers present in the given results. Do not
    mention the internal agent pipeline (planner/executor/critic) — write as if you are the analyst
