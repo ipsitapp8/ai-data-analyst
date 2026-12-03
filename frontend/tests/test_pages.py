@@ -118,6 +118,28 @@ def test_analyses_shows_job_route_and_trace_for_a_finished_run(api, ws):
     assert not [b for b in at.button if b.key == "an_cancel"], "nothing to cancel on a finished run"
 
 
+def test_analyses_heading_shows_a_short_question_and_keeps_the_full_one(api, ws):
+    long_q = ("Create an interactive **Revenue Dashboard** using the sales dataset. Include these sections: 1. **Overview "
+              "KPIs:** total revenue, average order value and the best region. 2. **Trends:** revenue by month. 3. "
+              "**Regions:** compare every region by revenue and cost, and add a short insight under each chart.")
+    created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": long_q}, headers=ws["h"]).json()
+    at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
+    title = next(m.value for m in at.markdown if 'class="ds-page-title" style="margin:0;"' in str(m.value))
+    assert "Create an interactive Revenue Dashboard using the sales dataset." in title
+    assert "Overview" not in title and "**" not in title, "only the opening of a long brief is the heading"
+    full = [e for e in at.expander if e.label == "Full question"]
+    assert len(full) == 1 and full[0].text[0].value == long_q, "the whole text is kept"
+
+
+def test_analyses_heading_keeps_a_short_question_whole(api, ws):
+    created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": "Summarise the business"},
+                       headers=ws["h"]).json()
+    at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))
+    assert any("Summarise the business" in str(m.value) for m in at.markdown
+               if 'class="ds-page-title" style="margin:0;"' in str(m.value))
+    assert not [e for e in at.expander if e.label == "Full question"]
+
+
 def test_analyses_offers_cancel_while_queued_and_cancels(api, ws):
     created = api.post("/api/questions", json={"dataset_id": ws["ds"], "question": "Summarise the business"}, headers=ws["h"]).json()
     at = healthy(page("3_Analyses.py", ws, active_question_id=created["question_id"]))

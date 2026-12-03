@@ -1261,6 +1261,20 @@ def require_active_team(title: str = "") -> None:
     st.stop()
 
 
+def short_question(text: str, limit: int = 120) -> tuple[str, bool]:
+    """A long question shortened for a heading: markdown marks removed, its first sentence when that fits, otherwise cut
+    at a word boundary. Returns (short text, whether anything was left out) so the caller can offer the full question."""
+    import re as _re  # noqa: PLC0415
+    plain = _re.sub(r"\s+", " ", _re.sub(r"(\*\*|__|`|^#+\s*)", "", text or "", flags=_re.M)).strip()
+    if len(plain) <= limit:
+        return plain, False
+    first = _re.match(r"(.+?[.?!])(?=\s)", plain)
+    if first and len(first.group(1)) <= limit:
+        return first.group(1), True
+    cut = plain[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–(")
+    return cut + "…", True
+
+
 def page_header(title: str, subtitle: str = "") -> None:
     sub = f'<div class="ds-page-sub">{esc(subtitle)}</div>' if subtitle else ""
     html(f'<div class="ds-page-title">{esc(title)}</div>{sub}')
