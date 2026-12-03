@@ -748,6 +748,8 @@ def execute(ds: list[Deliverable], df: pd.DataFrame, filename: str | None = None
             ctx["results"][d.id] = res
             d.status = "partial" if res.get("partial") or res.get("insufficient") else "done"
             d.validation = "recomputed independently" if res.get("verified") else "computed; independent check failed"
+            if d.status == "done":
+                d.detail = None               # a reading note from extraction is not a reason once the item is answered
             if res.get("verified") is False:
                 d.status = "partial"
         except NeedsInput as e:

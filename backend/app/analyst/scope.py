@@ -164,6 +164,24 @@ def _time(df: pd.DataFrame, message: str) -> dict | None:
             return {"column": col, "year": year, "month": None, "months": months,
                     "label": f"{MONTHS[months[0] - 1].capitalize()}–{MONTHS[months[-1] - 1].capitalize()} {year} "
                              f"(the {['first', 'second', 'third', 'fourth'][k - 1]} {word})"}
+    # "from March to June 2024", "between March and June", "Mar–Jun 2024": every month of the span, never only the first
+    mon = "(" + "|".join(sorted(MONTHS + [m[:3] for m in MONTHS] + ["sept"], key=len, reverse=True)) + r")\.?(?![a-z])"
+    rng = re.search(rf"\b(?:(?:from|between)\s+)?{mon}(?:\s+((?:19|20)\d\d))?\s*(?:to|through|thru|till|until|-|–|—|and)\s*"
+                    rf"{mon}(?:\s+((?:19|20)\d\d))?\b", message, re.I)
+    if rng and (rng.group(0).lower().startswith("between") or not re.search(r"\band\b", rng.group(0), re.I)):
+        a = next(i + 1 for i, x in enumerate(MONTHS) if x.startswith(rng.group(1).lower()[:3]))
+        b = next(i + 1 for i, x in enumerate(MONTHS) if x.startswith(rng.group(3).lower()[:3]))
+        y1, y2 = rng.group(2), rng.group(4)
+        other = _YEAR_RE.search(message[:rng.start()] + " " + message[rng.end():])
+        year = int(y2 or y1) if (y2 or y1) else (int(other.group(1)) if other else None)
+        if y1 and y2 and y1 != y2:
+            return None             # "March 2024 to June 2025": a date range across years, not one year's months
+        months = list(range(a, b + 1)) if a <= b else list(range(a, 13)) + list(range(1, b + 1))
+        if a > b:
+            year = None             # "November to February" runs across a year end: the months, of any year
+        return {"column": col, "year": year, "month": None, "months": months,
+                "label": f"{MONTHS[a - 1].capitalize()}–{MONTHS[b - 1].capitalize()} "
+                         + (str(year) if year else "(any year)")}
     m = _MONTH_RE.search(message)
     if m and not re.search(r"\b(by|per|each|every|monthly)\s+month", message, re.I):
         name = m.group(1).lower()

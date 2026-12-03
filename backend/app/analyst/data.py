@@ -87,6 +87,10 @@ ROLE_PATTERNS: dict[str, list[str]] = {
                     r"customers", r"signups?|orders?|purchases?"],
     "repeat": [r"repeat|returning|retained|retention"],
 }
+# Every ROLE_PATTERNS role is summed as a total (spend, revenue, conversions...). A column whose name says it is a rate,
+# share, per-unit figure or average ("conversion_rate", "cost_per_visitor", "avg_revenue") is not one: summing it would
+# turn 200 daily rates into "6.9 orders". Such a column never fills a summed role.
+_NOT_A_TOTAL = re.compile(r"(?:^|_)(?:rate|rates|ratio|pct|percent|percentage|share|per|avg|average|mean)(?:_|$)")
 GROUP_PATTERNS: dict[str, list[str]] = {
     "area": [r"area", r"region", r"city|market|territory|zone", r"state|country|location"],
     "campaign": [r"campaign", r"channel", r"source|medium|ad_?group"],
@@ -106,7 +110,8 @@ def business_roles(df: pd.DataFrame) -> dict:
 
     def pick(role: str, patterns: list[str], pool: list[str]) -> None:
         for pat in patterns:
-            hits = [c for c in pool if re.search(rf"(?:^|_)(?:{pat})(?:_|$)", _words(c)) and c not in roles.values()]
+            hits = [c for c in pool if re.search(rf"(?:^|_)(?:{pat})(?:_|$)", _words(c)) and c not in roles.values()
+                    and not (role in ROLE_PATTERNS and _NOT_A_TOTAL.search(_words(c)))]
             if len(hits) == 1:
                 roles[role] = hits[0]
                 evidence[role] = f"column name '{hits[0]}' matches '{pat.split('|')[0]}'"

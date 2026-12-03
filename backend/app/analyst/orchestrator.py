@@ -121,6 +121,17 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
     # pending clarification continues that request, a reply to the question asked is folded into it, a correction
     # changes it, "forget that" drops it. Deterministic, so a model outage cannot lose the task.
     said = message
+    last_ds = memory.get("_last_ds") or {}
+    if df is not None and last_ds.get("route") == "compound" and not memory.get("_compound_legacy") and \
+            not any(i.get("kind") == "clarify" for i in last_ds.get("items") or []):
+        # "for Pune instead", "now only Mumbai" after a request of several items: the whole previous request, with that
+        # one change, before the correction layer rebuilds it as a single question (which kept one item of two)
+        fu = _compound_followup(message, df, memory, model_on, started, filename)
+        if fu is not None:
+            out = _finish(_verify_answer(fu, message, df, memory, model_on, started), message, df, memory, None, started)
+            _remember_deliverables(message, df, memory, out)
+            conversation.record(memory, message, out)
+            return out
     res = conversation.resolve(message, memory, df)
     if res and res.get("reply"):
         out = _reply(res["reply"], "conversation_state", model_on, started,
@@ -225,7 +236,8 @@ def _ask_turn(message, df, memory, use_model, model_on, filename, document, star
         routed = _followup_from_last(message, df, memory, model_on, started) or \
             _spec_route(message, df, memory, model_on, started) or \
             _compound_followup(message, df, memory, model_on, started, filename) or \
-            _model_followup(message, df, memory, model_on, started, filename)
+            _model_followup(message, df, memory, model_on, started, filename) or \
+            _comparison_question(message, df, memory, model_on, started)
         if routed is not None:
             out = routed
     if (out.get("plan") or {}).get("type") == "clarify" and (out["plan"].get("options") or []) and \
@@ -465,6 +477,9 @@ def _followup_from_last(message: str, df, memory: dict, model_on: bool, started:
         if not prev:
             prev = [v for c, v in (lr.get("scope") or {}).get("entities", {}).items() for v in v if c == col]
         vals = list(dict.fromkeys(prev + add))
+        if len(add) >= 2 and not re.search(r"\b(?:also|too|as well|add|adding|include|including|plus|with them)\b",
+                                           message, re.I):
+            vals = add          # "now compare Mumbai and Pune": a new pair in place of the old one, not all four
         if len(vals) < 2:
             if col == base.group and isinstance(lr.get("values"), dict):
                 others = [k for k in lr["values"] if str(k).lower() not in {str(v).lower() for v in add}]
@@ -653,7 +668,8 @@ def _remember_deliverables(message: str, df, memory: dict, out: dict) -> None:
         from app.analyst import deliverables as _d
         if out.get("plan_source") == "compound" and out.get("deliverables"):
             items = [{k: v for k, v in d.items() if k in _d.Deliverable.__dataclass_fields__} for d in out["deliverables"]]
-            memory["_last_ds"] = {"route": "compound", "question": message, "items": items}
+            root = (memory.get("_last_ds") or {}).get("question") if (out.get("plan") or {}).get("followup") else None
+            memory["_last_ds"] = {"route": "compound", "question": root or message, "items": items}   # the original ask
             return
         ds = [d for d in _d.extract(message, df) if d.kind not in ("unparsed",)]
         if ds:
@@ -713,6 +729,34 @@ def _model_followup(message: str, df, memory: dict, model_on: bool, started: flo
     if res["incomplete"]:
         out["incomplete"] = res["incomplete"]
     return out
+
+def _comparison_question(message: str, df, memory: dict, model_on: bool, started: float) -> dict | None:
+    """"Compare patients across cities": a comparison across a column that names nothing to compare. Rather than a dead
+    end, the one question that decides it -- which measure, or the number of records -- asked with every option; the
+    reply ("use total bill") then completes the request."""
+    if df is None:
+        return None
+    # only a comparison: a ranking with no measure ("which region has the highest?") keeps its own "by which value?"
+    if not re.search(r"\b(compar\w*|versus|vs\.?|contrast|differ\w*)\b", message, re.I):
+        return None
+    from app.analyst import deliverables as _d
+    try:
+        ds = _d.extract(message, df)
+    except Exception:  # noqa: BLE001 - best effort; the dead end stands
+        return None
+    if len(ds) != 1 or ds[0].kind != "clarify" or not ds[0].group_by:
+        return None
+    from app.analyst import semantics as _s
+    col = ds[0].group_by
+    opts = _s.measure_options(df, limit=12)
+    q = (f"Compare what across **{col}**? The question names no measure. Options: the number of records per {col}, or "
+         + ", ".join(f"`{c}`" for c in opts) + f" (an average per {col} unless you say total). I haven't picked one for you.")
+    out = _reply(q, "rules", model_on, started, plan={"type": "clarify", "options": ["number of records"] + opts,
+                                                       "group_by": col},
+                 notes=["The comparison names no measure; Silt asks rather than choosing one."])
+    memory["_pending_compare"] = {"question": message, "group_by": col}
+    return out
+
 
 def _dead_end(out: dict) -> bool:
     """An answer that computed nothing and is no deliberate clarification or refusal: a placeholder reply."""
@@ -1074,7 +1118,8 @@ def _label(out, v, message, df, memory) -> dict:
     if vn:
         out["answer"] += "\n\n" + vn
     if v["status"] == "verified":
-        line = _VERIFIED_LINE["verified"]
+        # a check that says what it recomputed (a scenario's totals) is quoted, not the generic headline-figure line
+        line = next((c["line"] for c in v["checks"] if c.get("line")), _VERIFIED_LINE["verified"])
     else:
         why = next((re.sub(r"\)$", "", c["detail"].split("(", 1)[-1]) for c in (out.get("verification") or []) + v["checks"]
                     if "not independently verified" in str(c.get("detail"))), "no independent check covers it")
@@ -3038,7 +3083,9 @@ def _per_record(last: dict, df: pd.DataFrame, sc: dict | None) -> dict | None:
         return None
     from app.analyst.data import kind_of
     dates = [c for c in df.columns if kind_of(df[c]) == "datetime"]
-    label = primary.replace("_", " ")
+    # each record has a value, not a median: the axis names what is plotted (total bill inr), not the summary of it
+    inner = m.group(1).strip()
+    label = (inner if re.fullmatch(r"[A-Za-z_]\w*", inner) else primary).replace("_", " ")
     rows = []
     from app.analyst.data import file_lines
     line_of = file_lines(df)
@@ -3429,6 +3476,7 @@ def _jsonable(obj):
 
 _ROUTED_RENDER = {"drivers": present.drivers, "understand": present.understand, "missing_values": present.missing_values, "outliers": present.outliers,
                   "patterns": present.patterns, "trend": present.trend, "column_change": present.scenario,
+                  "multi_column_change": present.scenario,
                   "conversion_change": present.scenario, "rate_change": present.scenario,
                   "budget_ranked": lambda r: f"**Scope:** {r['chosen_by']}.\n\n" + explain.render("budget_scenario", r)}
 

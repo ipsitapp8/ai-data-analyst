@@ -207,12 +207,17 @@ def ground(tasks: list[dict], df: pd.DataFrame, message: str) -> tuple[list[Deli
                 errs.append(f"{where}: \"stat\" must be one of {', '.join(sorted(STATS))}")
                 continue
             d.stat = st
-            if st == "count" and not d.measures:
+            if st == "count":
                 # "how many patients": what is counted follows the one count rule (distinct ids when they repeat,
-                # else the records), read from the task's own words -- never a numeric column the model picked
-                from app.analyst.deliverables import _count_deliverable
-                cd = _count_deliverable(text, df)
-                d.counted = cd[0] if cd else None
+                # else the records), read from the task's own words -- never a numeric column the model picked.
+                # A column attached by the model but not named in those words ("how many records ..." -> col
+                # "visitors") would count that column's non-empty cells under its name: it is dropped.
+                from app.analyst.deliverables import _count_deliverable, measures_in
+                if d.measures and d.measures[0] not in measures_in(text, df, prof):
+                    d.measures = []
+                if not d.measures:
+                    cd = _count_deliverable(text, df)
+                    d.counted = cd[0] if cd else None
         if kind in ("ranking", "breakdown", "compare") or (kind == "growth" and t.get("by") is not None):
             by = _col(t.get("by"), df, False, prof)
             if by is None or by in prof["measures"]:
