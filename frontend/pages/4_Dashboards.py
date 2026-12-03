@@ -63,6 +63,12 @@ if _linked and str(_linked).isdigit():
     st.session_state["active_question_id"] = int(_linked)
     st.query_params.clear()
 
+def _plain_title(text: str, limit: int = 70) -> str:
+    """A question is often pasted with markdown (**bold**, # headings, `code`); a list row shows it as plain words."""
+    plain = " ".join(str(text).replace("*", "").replace("`", "").replace("#", "").replace("_", " ").split())
+    return plain if len(plain) <= limit else plain[: limit - 1].rstrip() + "…"
+
+
 qid = st.session_state.get("active_question_id")
 
 # ---- picker when nothing is selected ----
@@ -91,7 +97,7 @@ if not qid:
             with c1:
                 html(
                     f'<div class="ds-row" style="border-top:none;">'
-                    f'<div><div class="ds-row-title">{esc(q["text"][:70])}</div>'
+                    f'<div><div class="ds-row-title">{esc(_plain_title(q["text"]))}</div>'
                     f'<div class="ds-row-meta">Updated {q["age"]}</div></div>'
                     f'<div class="ds-row-spacer"></div>{verdict_badge(q.get("verdict_state"))}</div>'
                 )
