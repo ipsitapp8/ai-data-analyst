@@ -188,7 +188,7 @@ function journey() {
     cx += (W * .5 - cx) * fin; cy += (H * .5 - cy) * fin;
     R *= 1 + fin * (.3 + .06 * Math.sin(clock * 2.2));
   }
-  try { const fe = window.frameElement; if (fe) { fe.style.opacity = (1 - .5 * jk - .12 * fin).toFixed(3); fe.style.filter = 'hue-rotate(' + (Math.sin(u * .5) * 32 * (1 - fin)).toFixed(1) + 'deg) blur(' + (jk * 6 * (1 - .2 * fin)).toFixed(1) + 'px)'; } } catch (e) {}
+  try { const fe = window.frameElement; if (fe) { fe.style.opacity = (1 - .16 * jk - .06 * fin).toFixed(3); fe.style.filter = 'hue-rotate(' + (Math.sin(u * .5) * 20 * (1 - fin)).toFixed(1) + 'deg) blur(' + (jk * 1.2).toFixed(1) + 'px)'; } } catch (e) {}
 }
 function panels() { const d = par(); return d ? [...d.querySelectorAll('.lp-panel')].map(p => p.getBoundingClientRect()) : []; }
 function setVars() {

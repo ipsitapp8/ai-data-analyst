@@ -66,8 +66,6 @@ html body { background: #000000 !important; }
 /* chapter pictures: natural height (the tool cards clip theirs), and a dark band so the page-wide scene fades behind the text */
 .stApp:has(.lm-scope) .st-vis .vis { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; }
 .stApp:has(.lm-scope) .st-story { position: relative; isolation: isolate; }
-.stApp:has(.lm-scope) .st-story::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 100vw; transform: translateX(-50%); z-index: -1;
-  background: linear-gradient(180deg, rgba(0,0,0,0) 0, rgba(0,0,0,.86) 16vh, rgba(0,0,0,.92) 100%); }
 .stApp:has(.lm-scope) .lp-aurora { opacity: .55; }
 .stApp:has(.lm-scope) .st-story { z-index: 50; }
 .stApp:has(.lm-scope) .lp-nav { z-index: 200 !important; }
@@ -133,3 +131,26 @@ html body .stApp:has(.lp-blobs) .st-key-auth_card [role="tab"][aria-selected="tr
 .stApp:has(.lp-blobs) .st-key-auth_card { position: relative; z-index: 5; }
 .stApp:has(.lp-blobs) .lp-chip, .stApp:has(.lp-blobs) .lp-nav { z-index: 6; }
 @media (prefers-reduced-motion: reduce) { .stApp:has(.lp-blobs) .tn-frame, .stApp:has(.lp-blobs) .tn-beam { animation: none; opacity: .45; } }
+
+/* ===== the centrepiece: a question travelling through five steps ===== */
+.stApp:has(.lm-scope) .pl-wrap { margin: 7vh 0 5vh; padding: 76px 0 60px; border-top: 1px solid var(--lm-line); border-bottom: 1px solid var(--lm-line); position: relative; }
+.stApp:has(.lm-scope) .pl-track { position: relative; display: grid; grid-template-columns: repeat(5, 1fr); }
+.stApp:has(.lm-scope) .pl-line { position: absolute; left: 10%; right: 10%; top: 32px; height: 1px; background: rgba(255,255,255,.14); }
+.stApp:has(.lm-scope) .pl-fill { position: absolute; left: 10%; width: 80%; top: 31px; height: 2px; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #FFB020, #54A8FF); box-shadow: 0 0 16px rgba(255,176,32,.45); animation: pl-fill 10s linear infinite; }
+.stApp:has(.lm-scope) .pl-packet { position: absolute; top: 25px; left: 10%; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 5px rgba(255,176,32,.25), 0 0 26px 7px rgba(255,176,32,.75); opacity: 0; animation: pl-move 10s linear infinite; z-index: 3; }
+@keyframes pl-move { 0% { left: 10%; opacity: 0; } 4% { opacity: 1; } 94% { opacity: 1; } 100% { left: 90%; opacity: 0; } }
+@keyframes pl-fill { 0% { transform: scaleX(0); opacity: 1; } 94% { transform: scaleX(.97); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } }
+.stApp:has(.lm-scope) .pl-node { text-align: center; position: relative; }
+.stApp:has(.lm-scope) .pl-ico { width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 50%; border: 1px solid rgba(255,255,255,.16); background: #050506; display: grid; place-items: center; color: #8F8F98; position: relative; z-index: 2; animation: pl-ico 10s linear infinite both; animation-delay: var(--dl); }
+.stApp:has(.lm-scope) .pl-ico svg { width: 26px; height: 26px; }
+.stApp:has(.lm-scope) .pl-node h4 { font: 500 17px/1.2 Inter, system-ui, sans-serif; letter-spacing: -.01em; color: #fff; margin: 0 0 8px; }
+.stApp:has(.lm-scope) .pl-node code { display: block; font: 400 12px/1.5 "Geist Mono", ui-monospace, Consolas, monospace; color: #9A9AA3; opacity: .32; animation: pl-code 10s linear infinite both; animation-delay: var(--dl); padding: 0 6px; }
+@keyframes pl-ico { 0%, 100% { color: #8F8F98; border-color: rgba(255,255,255,.16); box-shadow: none; transform: scale(1); } 3%, 22% { color: #FFB020; border-color: rgba(255,176,32,.85); box-shadow: 0 0 0 6px rgba(255,176,32,.10), 0 0 34px rgba(255,176,32,.45); transform: scale(1.07); } 28% { color: #8F8F98; border-color: rgba(255,255,255,.16); box-shadow: none; transform: scale(1); } }
+@keyframes pl-code { 0%, 100% { opacity: .32; color: #9A9AA3; } 3%, 24% { opacity: 1; color: #F5F5F7; } 30% { opacity: .5; color: #9A9AA3; } }
+.stApp:has(.lm-scope) .pn1 { --dl: -.35s; } .stApp:has(.lm-scope) .pn2 { --dl: 2.15s; } .stApp:has(.lm-scope) .pn3 { --dl: 4.65s; } .stApp:has(.lm-scope) .pn4 { --dl: 7.15s; } .stApp:has(.lm-scope) .pn5 { --dl: 9.4s; }
+.stApp:has(.lm-scope) .pl-pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 56px; margin: 0 0 4vh; }
+.stApp:has(.lm-scope) .pl-pillar { border-top: 1px solid var(--lm-line-2); padding-top: 20px; }
+.stApp:has(.lm-scope) .pl-pillar b { display: block; font: 500 20px/1.2 "Newsreader", Georgia, serif; letter-spacing: -.01em; color: #fff; margin-bottom: 8px; }
+.stApp:has(.lm-scope) .pl-pillar p { font: 400 14.5px/1.6 Inter, system-ui, sans-serif; color: #A1A1AA; margin: 0; max-width: 34ch; }
+@media (max-width: 860px) { .stApp:has(.lm-scope) .pl-pillars { grid-template-columns: 1fr; gap: 28px; } .stApp:has(.lm-scope) .pl-node code { display: none; } .stApp:has(.lm-scope) .pl-ico { width: 48px; height: 48px; } .stApp:has(.lm-scope) .pl-line, .stApp:has(.lm-scope) .pl-fill { top: 24px; } .stApp:has(.lm-scope) .pl-packet { top: 17px; } }
+@media (prefers-reduced-motion: reduce) { .stApp:has(.lm-scope) :is(.pl-fill, .pl-packet, .pl-ico, .pl-node code) { animation: none !important; } .stApp:has(.lm-scope) .pl-fill { transform: scaleX(1); } .stApp:has(.lm-scope) .pl-node code { opacity: .8; } }

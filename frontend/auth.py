@@ -104,41 +104,44 @@ def _lp_feature_grid() -> str:
 
 
 def _lp_story() -> str:
-    """The landing page's story: one question followed from start to finish, a chapter per step. Each chapter is text on
-    one side and a small live picture on the other, built from the same mini animations as the tool cards below."""
-    messy = ('<div class="vis v-messy"><div class="mh"><span>region</span><span>amt</span><span>date</span></div>'
-             '<div class="mr"><span>West</span><span>12,40O</span><span>3/2/24</span></div>'
-             '<div class="mr bad"><span>west </span><span>N/A</span><span></span></div>'
-             '<div class="mr"><span>East</span><span>9,810</span><span>2024-03-04</span></div>'
-             '<div class="mr bad"><span>EAST</span><span>9,810</span><span>2024-03-04</span></div>'
-             '<div class="mr"><span></span><span>-</span><span>?</span></div></div>')
-    run = ('<div class="vis v-code"><code class="s1">df.groupby("region")</code><code class="s2">.sum().sort_values()</code>'
-           '<span class="run"><i></i>running in sandbox</span><span class="done">&#10003; result ready</span></div>'
-           '<div class="st-chips"><span>no network</span><span>read-only</span><span>memory &amp; CPU limits</span></div>')
+    """The landing page's story, kept short: one big animated pipeline in the middle (a question travelling through five
+    steps), three plain text columns, and three chapters with a small picture each. No grid of tool cards."""
+    ic = {
+        "ask": '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        "plan": '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+        "run": '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+        "verify": '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+        "answer": '<path d="M5 20V10M12 20V4M19 20v-7"/>',
+    }
+    steps = [("ask", "Ask", "&ldquo;Which region grew fastest?&rdquo;"), ("plan", "Plan", "3 steps &middot; group by region"),
+             ("run", "Run", "sandbox &middot; no network &#10003;"), ("verify", "Verify", "12 of 12 numbers match"),
+             ("answer", "Answer", "West, up 18.4%")]
+    nodes = "".join(
+        f'<div class="pl-node pn{i}"><div class="pl-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+        f'stroke-linecap="round" stroke-linejoin="round">{ic[k]}</svg></div><h4>{name}</h4><code>{out}</code></div>'
+        for i, (k, name, out) in enumerate(steps, 1))
+    pipeline = ('<div class="pl-wrap"><div class="pl-track"><i class="pl-line"></i><i class="pl-fill"></i><i class="pl-packet"></i>'
+                f'{nodes}</div></div>')
+    pillars = ('<div class="pl-pillars">'
+               '<div class="pl-pillar"><b>Verified</b><p>A second model from a different family recomputes every number before you see it.</p></div>'
+               '<div class="pl-pillar"><b>Sandboxed</b><p>AI-written code runs in an isolated container: no network, read-only, hard limits.</p></div>'
+               '<div class="pl-pillar"><b>Auditable</b><p>The data fingerprint, the exact code and the evidence are kept for every answer.</p></div></div>')
     compare = ('<div class="vis v-cmp"><div class="col"><em>Analyst</em><b>1,305,000</b><span>total revenue</span></div>'
                '<div class="eq">=</div><div class="col ok"><em>Critic, recomputed</em><b>1,305,000</b><span>&#10003; matches</span></div></div>')
     receipts = ('<div class="vis v-rcpt"><p><em>dataset</em>sales_2026.csv &middot; v2</p><p><em>sha-256</em>9f2c71ab&hellip;e04d</p>'
-                '<p><em>code</em>3 scripts, exactly as run</p><p><em>checks</em>12 of 12 passed</p><p><em>models</em>planner &middot; executor &middot; critic</p>'
+                '<p><em>code</em>3 scripts, exactly as run</p><p><em>checks</em>12 of 12 passed</p>'
                 '<span class="st-badge">&#10003; audit report ready</span></div>')
     both = _LP_VIS["Root cause"] + _LP_VIS["What-if"]
     chapters = [
-        ("01", "The problem", "Your data is a mess.<br>Your question is simple.",
-         "Spreadsheets pile up. Columns have no labels, totals disagree, and every answer waits for an analyst who has the time.", messy),
-        ("02", "Ask", "Ask it like you would ask a colleague.",
-         "No SQL, no dashboard to build. Type the question in plain English and let the agent take it from there.", _LP_VIS["Analyses"]),
-        ("03", "Plan", "An agent plans before it computes.",
-         "It reads your columns, picks the right metrics and writes a step-by-step plan you can open and inspect.", _LP_VIS["Audit trail"]),
-        ("04", "Run", "The code runs in a sandbox, never on your machine.",
-         "Generated code runs in an isolated container: no network, a read-only filesystem and hard limits on memory, CPU and time.", run),
-        ("05", "Verify", "A second model checks every number.",
+        ("01", "Verify", "A second model checks every number.",
          "An independent critic recomputes the result by another route. If the two disagree, you are told before you act on it.", compare),
-        ("06", "Prove", "Every answer comes with receipts.",
-         "The dataset fingerprint, the exact code and the evidence behind each figure, kept and downloadable as a professional audit report.", receipts),
-        ("07", "Decide", "Then find out why. And test what if.",
-         "Root cause shows where a number moved. What-if tests a decision before you make it. Both are calculated from your data, not guessed.", both),
+        ("02", "Prove", "Every answer comes with receipts.",
+         "The dataset fingerprint, the exact code and the evidence behind each figure, downloadable as a professional audit report.", receipts),
+        ("03", "Decide", "Then find out why. And test what if.",
+         "Root cause shows where a number moved. What-if tests a decision before you make it. Both are calculated from your data.", both),
     ]
-    out = ['<div class="st-story"><div class="st-intro"><div class="lp-eyebrow">The story of one question</div>',
-           f'<h2 class="lp-h2">{_lp_words("From a messy file to an answer you can defend.")}</h2></div>']
+    out = ['<div class="st-story"><div class="st-intro"><div class="lp-eyebrow">One question, start to finish</div>',
+           f'<h2 class="lp-h2">{_lp_words("From a messy file to an answer you can defend.")}</h2></div>', pipeline, pillars]
     for no, label, title, text, vis in chapters:
         out.append(f'<div class="st-ch"><div class="st-txt"><div class="st-no">{no} <i></i> {label.upper()}</div><h3>{title}</h3><p>{text}</p></div>'
                    f'<div class="st-vis">{vis}</div></div>')
@@ -166,7 +169,7 @@ _LP_REVEAL_JS = """
   if (!('IntersectionObserver' in w)) return;
   if (w.__lmStop) { try { w.__lmStop(); } catch (e) {} }
   w.__lmIntroAt = Date.now();
-  var SEL = '.st-ch,.st-vis,.lp-strip span,.lp-eyebrow,.lp-h2,.lm-all-sub,.lp-feat,.lm-fgroup,.lm-fcard,.lp-steps>div,.lm-marq,.lm-final-card,.lm-big';
+  var SEL = '.pl-wrap,.pl-pillar,.st-ch,.st-vis,.lp-strip span,.lp-eyebrow,.lp-h2,.lm-all-sub,.lp-feat,.lm-fgroup,.lm-fcard,.lp-steps>div,.lm-marq,.lm-final-card,.lm-big';
   var STAGGER = '.lp-strip span,.lp-feat,.lm-fcard,.lp-steps>div';
   var INTRO = ['.lp-kicker', '.lp-title', '.lp-sub', '.lp-ctas'];
   var io = new w.IntersectionObserver(function (es) {
@@ -513,7 +516,6 @@ def require_login() -> None:
             '<div class="lp-strip"><span>CSV &amp; Excel</span><span>PostgreSQL</span><span>Sandboxed Python</span>'
             '<span>Audit trail</span><span>Scheduled reports</span></div>'
             f'{_lp_story()}'
-            f'{_lp_feature_grid()}'
             f'<div class="lm-finale"><div class="lm-marq"><div class="track">{_lp_ticker()}</div></div>'
             '<div class="lm-final-card"><div class="lp-eyebrow">Your turn</div>'
             f'<h2 class="lm-big">{_lp_words("Ask your")} <em>{_lp_words("first question.", 2)}</em></h2>'
