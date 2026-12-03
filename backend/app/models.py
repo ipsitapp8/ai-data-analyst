@@ -368,6 +368,10 @@ class Dashboard(Base):
     # that predate element ids): {"chart_type": str | None, "style": {...}}.
     # Shared by the whole team, like the dashboard itself.
     view_overrides_json = Column(Text, default="{}")
+    # The charts the question asked for by name and what became of each (app/dashboard_requests.py):
+    # [{id, text, kind, measure, dimension, ..., status: generated|unsupported|needs_input|failed|removed, reason}].
+    # Empty when the question named no chart. NULL on dashboards created before this column existed.
+    chart_requests_json = Column(JSONVariant, nullable=True, default=list)
     created_at = Column(DateTime, default=utcnow)
 
     question = relationship("Question", back_populates="dashboards")

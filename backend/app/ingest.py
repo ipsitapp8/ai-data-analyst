@@ -144,11 +144,29 @@ def _looks_like_dates(s: pd.Series) -> bool:
                pd.to_datetime(v, errors="coerce", format="mixed", dayfirst=True).notna().mean()) > 0.9
 
 
+def _is_exported_index(name, s: pd.Series) -> bool:
+    """A column with no header whose values are exactly the row positions, counted from 0 or 1."""
+    n = re.sub(r"\s+", " ", str(name)).strip()
+    if n and not n.startswith("Unnamed:"):
+        return False                                    # a named column ("id", "rank") is the user's data
+    v = pd.to_numeric(s, errors="coerce")
+    if len(v) < 2 or v.isna().any() or (v % 1 != 0).any():
+        return False
+    start = int(v.iloc[0])
+    return start in (0, 1) and bool((v.reset_index(drop=True) == pd.Series(range(start, start + len(v)))).all())
+
+
 def _clean_columns(df: pd.DataFrame, notes: list[str]) -> pd.DataFrame:
     empty = [c for c in df.columns if str(c).startswith("Unnamed:") and df[c].isna().all()]
     if empty:
         df = df.drop(columns=empty)
         notes.append(f"{len(empty)} empty column(s) with no name (e.g. from a trailing delimiter) were dropped.")
+    if len(df.columns) > 1 and _is_exported_index(df.columns[0], df[df.columns[0]]):
+        # "Unnamed: 0" holding 0, 1, 2, ... (or 1, 2, 3, ...): the row numbers pandas writes with to_csv(index=True),
+        # not data. Kept, it becomes a meaningless numeric column every analysis has to step around.
+        df = df.drop(columns=[df.columns[0]])
+        notes.append("The first column had no name and held only the row numbers 0, 1, 2, … (an index saved with the "
+                     "file); it was dropped.")
     names, seen = [], Counter()
     for i, c in enumerate(df.columns, 1):
         n = re.sub(r"\s+", " ", str(c)).strip()

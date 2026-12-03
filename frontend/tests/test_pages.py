@@ -176,6 +176,34 @@ def test_dashboard_shows_verdict_evidence_and_run_record(api, ws):
     assert any("verified" in b.label for b in at.button if (b.key or "").startswith("kpibtn_")), "KPIs carry their evidence status"
 
 
+def test_dashboard_shows_the_requested_charts_a_missing_one_and_a_filterable_table(api, ws):
+    q = ("Build a dashboard with: revenue distribution, average revenue by region, customer age vs revenue, "
+         "and an interactive table of orders with filters")
+    code = ('import pandas as pd, json\ndf = pd.read_csv("/workspace/data/input.csv")\n'
+            'print("RESULT_JSON:" + json.dumps({"total_revenue": float(df.revenue.sum())}))\n')
+    step = {"reasoning": "r", "formula_explanation": "sum", "code": code}
+    script = {"submit_triage": [{"is_analyzable": True, "reason": "", "suggestions": []}],
+              "submit_plan": [{"reasoning": "r", "steps": [{"id": 1, "description": "Total revenue", "goal": "KPI"},
+                                                           {"id": 2, "description": "Total revenue again", "goal": "KPI"}]}],
+              "submit_code": [step], "submit_verification_code": [{"what_it_checks": "total", "code": code}],
+              "submit_review": [{"verdict": "verified", "confidence": 0.9, "issues": [], "summary": "Recomputed."}],
+              # the writer picks no chart at all: the requested ones are drawn regardless
+              "compile_dashboard": [{"kpis": [{"label": "Total revenue", "value": "x", "source_step_index": 0}],
+                                     "charts": [], "narrative": "Revenue was computed."}]}
+    out = ask_and_run(api, ws, q, script)
+    at = healthy(page("4_Dashboards.py", ws, active_question_id=out["question_id"]))
+    warn = [w.value for w in at.warning]
+    assert any("Dashboard incomplete: 3 of 4 charts you asked for were built" in w for w in warn), warn
+    assert "customer age vs revenue" in text_of(at) and "founding year" in text_of(at), "the missing one is explained"
+    titles = text_of(at)
+    assert "Distribution of revenue" in titles and "Average revenue by region" in titles
+    table = at.dataframe[-1].value
+    assert len(table) == 720 and "revenue" in table.columns, "the table holds the records, sortable in the grid"
+    at.text_input(key=next(t.key for t in at.text_input if (t.key or "").startswith("tbl_q_"))).set_value("East").run()
+    healthy(at)
+    assert set(at.dataframe[-1].value["region"]) == {"East"}
+
+
 # ---------------------------------------------------------------- scheduled --
 
 def test_scheduled_alert_lifecycle_from_the_page(api, ws):

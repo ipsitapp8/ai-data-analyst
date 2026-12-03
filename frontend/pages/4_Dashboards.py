@@ -267,6 +267,44 @@ if kpis:
                         open_inspect(dashboard_id, element_id)
                         st.rerun()
 
+# ------------------------------------------------------- requested charts --
+# The charts the question named, and whether each was built (app/dashboard_requests.py). A missing one is listed with
+# its reason; KPI cards and the summary never stand in for it.
+_comp = dash.get("completeness") or {}
+if _comp.get("requested"):
+    with st.container(key="dash_requested"):
+        if _comp.get("complete"):
+            html(f'<div class="ds-row-meta">All {_comp["requested"]} charts you asked for were built from the data '
+                 f'and checked.</div>')
+        else:
+            st.warning(f"Dashboard incomplete: {_comp['generated']} of {_comp['requested']} charts you asked for were "
+                       "built.")
+            for m in _comp.get("missing") or []:
+                html(f'<div class="ds-row-meta" style="padding:2px 0;">• <b>{esc(m["text"])}</b> — '
+                     f'{esc(m["reason"])}</div>')
+
+
+def _records_table(chart: dict) -> None:
+    """A requested table of the records: sortable by any column (click its header), filtered by text and groups."""
+    import pandas as pd  # noqa: PLC0415
+    data = chart["table"]
+    frame = pd.DataFrame(data["rows"], columns=data["columns"])
+    key = chart.get("element_id") or chart["title"]
+    text = st.text_input("Filter rows", key=f"tbl_q_{key}", placeholder="Type to filter any column…",
+                         label_visibility="collapsed")
+    if text:
+        frame = frame[frame.astype(str).apply(lambda c: c.str.contains(text, case=False, regex=False)).any(axis=1)]
+    groups = [c for c in data["columns"] if 1 < frame[c].nunique() <= 20 and frame[c].dtype == object][:3]
+    for col_, c in zip(st.columns(max(1, len(groups))), groups):
+        with col_:
+            picked = st.multiselect(c.replace("_", " "), sorted(map(str, frame[c].dropna().unique())),
+                                    key=f"tbl_{c}_{key}")
+            if picked:
+                frame = frame[frame[c].astype(str).isin(picked)]
+    st.dataframe(frame, use_container_width=True, hide_index=True, height=300)
+    st.caption(f"{len(frame)} of {len(data['rows'])} rows")
+
+
 # ---------------------------------------------------------- chart studio --
 # Session keys, all scoped to this dashboard + chart:
 #   cs_view_<d>_<chart>     {"chart_type": str | None, "style": {...}} as shown
@@ -525,6 +563,11 @@ if entries:
                         with st.container(key=f"cs_edit_{entry['key']}"):
                             st.button("✎ Customize", key=f"cs_edit_btn_{entry['key']}",
                                       on_click=_on_customize, args=(entry["key"],))
+                    if chart.get("table") and not entry["build"]:
+                        _records_table(chart)
+                        for note in chart.get("notes") or []:
+                            st.caption(note)
+                        continue
                     try:
                         if entry["build"]:
                             # a Chart Studio chart keeps exactly the colours the user picked
@@ -543,6 +586,8 @@ if entries:
                             st.rerun()
                     except Exception as e:  # noqa: BLE001 - render one bad chart, not the page
                         html(f'<div class="ds-row-meta">Could not render: {esc(e)}</div>')
+                    for note in chart.get("notes") or []:
+                        st.caption(note)
 
 render_inspect_dialog_if_open()
 
@@ -596,7 +641,9 @@ with st.container(key="card_chat"):
         with st.chat_message(turn["role"]):
             st.markdown(turn["content"])
             if turn["role"] == "assistant":
-                if turn.get("verified") is True:
+                if turn.get("dashboard_changed"):
+                    html('<span class="ds-badge ds-badge-verified">Dashboard updated · recomputed from the data</span>')
+                elif turn.get("verified") is True:
                     html('<span class="ds-badge ds-badge-verified">Checked against this analysis</span>')
                 elif turn.get("verified") is False:
                     claims = "".join(f"<li>{esc(c)}</li>" for c in turn.get("unsupported_claims") or [])
@@ -629,7 +676,7 @@ if prompt:
             reply = chat_dashboard(qid, prompt, sent)
             history.append({"role": "assistant", "content": reply["answer"], **{
                 k: reply.get(k) for k in ("verified", "unsupported_claims", "sources",
-                                           "needs_new_analysis", "suggested_question")}})
+                                           "needs_new_analysis", "suggested_question", "dashboard_changed")}})
         except ApiError as e:
             history.append({"role": "assistant", "content": f"Sorry, I couldn't answer that: {e}",
                             "verified": None, "needs_new_analysis": True})

@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from app import config, data_quality, fallbacks, jobs, provenance, stored_files
+from app import config, dashboard_requests, data_quality, fallbacks, jobs, provenance, stored_files
 from app.database import get_db, init_db
 from app.dataset_versions import add_version, latest_version, version_count
 from app.logging_config import setup_logging
@@ -601,6 +601,8 @@ def get_dashboard(
         narrative=dash.narrative,
         view_overrides=_load_json_object(dash.view_overrides_json),
         created_at=dash.created_at,
+        chart_requests=dash.chart_requests_json or [],
+        completeness=dashboard_requests.completeness(dash.chart_requests_json or []),
     )
 
 

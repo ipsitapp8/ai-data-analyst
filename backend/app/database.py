@@ -74,6 +74,7 @@ _ADDITIVE_COLUMNS = (
     ("questions", "scheduled_analysis_id", "INTEGER"),
     ("dashboards", "verdict_state", "TEXT"),
     ("dashboards", "view_overrides_json", "TEXT"),
+    ("dashboards", "chart_requests_json", "TEXT"),
     ("dataset_versions", "content_sha256", "TEXT"),
     ("questions", "route", "TEXT"),
     ("questions", "rerun_of_question_id", "INTEGER"),
