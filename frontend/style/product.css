@@ -5,14 +5,14 @@
 
 /* ---- tokens ---- */
 @P {
-  --pr-bg: #070708; --pr-surface: #0F0F11; --pr-card: #151417; --pr-inset: #0B0B0D; --pr-line: #2A261F; --pr-line-2: #403A2E;
-  --pr-text: #F2EFE7; --pr-text-2: #CFCABD; --pr-muted: #9C9587; --pr-accent: #E8B04B; --pr-accent-2: #C99530; --pr-accent-ink: #F3C66E;
+  --pr-bg: #0B0C14; --pr-surface: #0E0F19; --pr-card: #11121C; --pr-inset: #0D0E18; --pr-line: #1D1F30; --pr-line-2: #2B2E45;
+  --pr-text: #F4F5FA; --pr-text-2: #C3C9DA; --pr-muted: #939DB8; --pr-accent: #5B63D3; --pr-accent-2: #4B52BF; --pr-accent-ink: #A5ABF5;
   --pr-font: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --font: var(--pr-font);
-  --bg-card: var(--pr-card); --bg-inset: var(--pr-inset); --bg-card-hover: #1C1A16; --border: var(--pr-line); --border-strong: var(--pr-line-2);
+  --bg-card: var(--pr-card); --bg-inset: var(--pr-inset); --bg-card-hover: #171829; --border: var(--pr-line); --border-strong: var(--pr-line-2);
   --text-primary: var(--pr-text); --text-secondary: var(--pr-text-2); --text-muted: var(--pr-muted);
   --accent: var(--pr-accent); --accent-dim: var(--pr-accent-2); --accent-ink: var(--pr-accent-ink);
-  --accent-bg: rgba(232,176,75,.14); --accent-border: rgba(232,176,75,.42);
+  --accent-bg: rgba(91,99,211,.14); --accent-border: rgba(91,99,211,.42);
   --ink: var(--pr-text); --glass-bg: var(--pr-card); --glass-line: var(--pr-line); --glass-sh: none;
 }
 
@@ -26,16 +26,16 @@
 }
 
 /* ---- typography: one sans font ---- */
-@P :is(p, div, span, label, li, td, th, a, button, input, textarea, summary, strong, b, em, small, h1, h2, h3, h4, h5, h6):not([data-testid="stIconMaterial"]):not([class*="material"]):not(code):not(pre):not(svg *) {
+@P :is(p, div, span, label, li, td, th, a, button, input, textarea, summary, strong, b, em, small, h1, h2, h3, h4, h5, h6):not([data-testid="stIconMaterial"]) {
   font-family: var(--pr-font) !important; -webkit-font-smoothing: antialiased;
 }
 @P :is(h1, h2, h3, h4, h5, h6, .ds-page-title, .ds-section-title) {
   color: var(--pr-text) !important; -webkit-text-fill-color: currentColor !important; background: none !important;
   font-style: normal !important; text-shadow: none !important;
 }
-@P h1, @P .ds-page-title { font-size: 26px !important; line-height: 1.25 !important; font-weight: 650 !important; letter-spacing: -.012em !important; }
-@P h2 { font-size: 20px !important; line-height: 1.3 !important; font-weight: 650 !important; letter-spacing: -.01em !important; }
-@P h3, @P .ds-section-title { font-size: 16px !important; line-height: 1.35 !important; font-weight: 600 !important; letter-spacing: -.005em !important; }
+@P h1, @P .ds-page-title { font-size: 30px !important; line-height: 1.2 !important; font-weight: 500 !important; letter-spacing: -.02em !important; }
+@P h2 { font-size: 22px !important; line-height: 1.25 !important; font-weight: 500 !important; letter-spacing: -.02em !important; }
+@P h3, @P .ds-section-title { font-size: 16px !important; line-height: 1.35 !important; font-weight: 500 !important; letter-spacing: -.01em !important; }
 @P h4, @P h5, @P h6 { font-size: 14px !important; font-weight: 600 !important; letter-spacing: 0 !important; }
 @P .ds-page-sub, @P [data-testid="stCaptionContainer"], @P .ds-row-meta { color: var(--pr-muted) !important; font-size: 13.5px !important; letter-spacing: 0 !important; text-transform: none !important; }
 @P :is(p, li), @P [data-testid="stMarkdownContainer"] p { font-size: 14.5px; line-height: 1.6; letter-spacing: 0; }
@@ -47,31 +47,31 @@
 
 /* ---- buttons ---- */
 @P button[kind="secondary"], @P button[kind="tertiary"], @P [data-testid="stPopover"] > button, @P [data-testid="stDownloadButton"] button {
-  border-radius: 8px !important; border: 1px solid var(--pr-line) !important; background: transparent !important; box-shadow: none !important;
-  color: var(--pr-text) !important; min-height: 38px; font-size: 13.5px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important;
+  border-radius: 999px !important; border: 1px solid var(--pr-line-2) !important; background: rgba(255,255,255,.04) !important; box-shadow: none !important;
+  color: var(--pr-text) !important; min-height: 36px; font-size: 13.5px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important;
 }
 @P button[kind="secondary"]:hover, @P button[kind="tertiary"]:hover, @P [data-testid="stPopover"] > button:hover, @P [data-testid="stDownloadButton"] button:hover {
-  border-color: var(--pr-accent) !important; background: rgba(232,176,75,.10) !important; color: #fff !important; transform: none !important;
+  border-color: var(--pr-accent) !important; background: rgba(91,99,211,.10) !important; color: #fff !important; transform: none !important;
 }
 @P button[kind="primary"], @P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"], @P button[kind="primaryFormSubmit"]:hover,
 .stApp.stApp.stApp [data-baseweb="popover"] button[kind="primary"] {
-  background: linear-gradient(180deg, #F1C66F, #D9A441) !important; border: 1px solid #D9A441 !important; color: #1A1305 !important; border-radius: 8px !important;
-  box-shadow: none !important; background-image: linear-gradient(180deg, #F1C66F, #D9A441) !important; min-height: 38px; font-size: 13.5px !important; font-weight: 600 !important; letter-spacing: 0 !important; transform: none !important;
+  background: #5B63D3 !important; border: 1px solid #5B63D3 !important; color: #FFFFFF !important; border-radius: 8px !important;
+  box-shadow: none !important; background-image: #5B63D3 !important; min-height: 38px; font-size: 13.5px !important; font-weight: 600 !important; letter-spacing: 0 !important; transform: none !important;
 }
-@P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"]:hover { background: linear-gradient(180deg, #F6D283, #E3AE4D) !important; border-color: #E3AE4D !important; }
-@P button[kind="primary"] p, @P button[kind="primaryFormSubmit"] p { color: #1A1305 !important; font-weight: 600 !important; }
+@P button[kind="primary"]:hover, @P button[kind="primaryFormSubmit"]:hover { background: #6B73E6 !important; border-color: #6B73E6 !important; }
+@P button[kind="primary"] p, @P button[kind="primaryFormSubmit"] p { color: #FFFFFF !important; font-weight: 600 !important; }
 @P button p { letter-spacing: 0 !important; text-transform: none !important; }
 
 /* ---- inputs ---- */
 @P :is([data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"], [data-baseweb="select"] > div) {
   background: var(--pr-inset) !important; border: 1px solid var(--pr-line) !important; border-radius: 8px !important; box-shadow: none !important;
 }
-@P :is([data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div):focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(232,176,75,.18) !important; }
+@P :is([data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div):focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(91,99,211,.18) !important; }
 @P :is(input, textarea, [data-baseweb="select"] *) { color: var(--pr-text) !important; -webkit-text-fill-color: var(--pr-text) !important; font-size: 14px !important; }
 @P [data-testid="stChatInput"], @P [data-testid="stChatInput"] > div {
   background: var(--pr-inset) !important; border: 1px solid var(--pr-line) !important; border-radius: 10px !important; box-shadow: none !important;
 }
-@P [data-testid="stChatInput"]:focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(232,176,75,.18) !important; }
+@P [data-testid="stChatInput"]:focus-within { border-color: var(--pr-accent) !important; box-shadow: 0 0 0 3px rgba(91,99,211,.18) !important; }
 @P [data-testid="stChatInput"] button { background: var(--pr-accent) !important; border-radius: 8px !important; }
 
 /* ---- surfaces ---- */
@@ -102,7 +102,7 @@
 
 /* sidebar nav rows are plain rows, not outlined buttons */
 /* tighter top of the page */
-@P [data-testid="stMainBlockContainer"] { padding-top: 64px !important; max-width: 1240px !important; }
+@P [data-testid="stMainBlockContainer"] { padding-top: 24px !important; max-width: 1240px !important; }
 
 /* Copilot: plain title and greeting (no gradient word, no serif) */
 @P :is(.cp-title, .cp-title *, .cp-hello, .cp-hello *) {
@@ -114,7 +114,7 @@
 
 /* eyebrows become quiet section labels; italic accent words in headings become plain text */
 @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow) {
-  font: 600 12px/1.2 var(--pr-font) !important; letter-spacing: .06em !important; text-transform: uppercase !important; color: var(--pr-accent-ink) !important; margin: 0 0 6px 0 !important;
+  font: 500 12px/1.2 "Geist Mono", ui-monospace, Consolas, monospace !important; letter-spacing: .04em !important; text-transform: uppercase !important; color: var(--pr-muted) !important; margin: 0 0 8px 0 !important;
 }
 @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::before, @P :is(.iv-eyebrow, .wx-eyebrow, .wr-eyebrow)::after { display: none !important; content: none !important; }
 @P :is(h1, h2, h3, .ds-page-title, .ds-section-title) :is(em, i, span) { font-style: normal !important; color: inherit !important; -webkit-text-fill-color: currentColor !important; font-family: var(--pr-font) !important; background: none !important; }
@@ -126,15 +126,15 @@
 
 /* the page sheets carry their own amber/purple palettes and serif/mono fonts as variables; point them at the product tokens */
 @P .stMain {
-  --wx-accent: #E8B04B; --wx-accent-solid: #C99530; --wx-accent-soft: rgba(232,176,75,.14);
-  --wx-amber: #E8B04B; --wx-amber-hi: #F3C66E; --wx-amber-soft: rgba(232,176,75,.14);
-  --iv-amber: #E8B04B; --iv-amber-hi: #F3C66E; --iv-amber-ink: #FFFFFF; --iv-amber-soft: rgba(232,176,75,.14);
-  --wr-amber: #F3C66E; --wr-sage: #6FCF97; --wr-blue: #F3C66E;
-  --wx-ink: #F2EFE7; --wx-ink-2: #CFCABD; --wx-ink-3: #9C9587; --iv-ink: #F2EFE7; --iv-ink-2: #CFCABD; --iv-ink-3: #9C9587;
-  --wx-line: rgba(242,239,231,.18); --wx-line-2: rgba(242,239,231,.30); --iv-line: rgba(242,239,231,.18); --iv-line-2: rgba(242,239,231,.30);
-  --wx-panel: #151417; --iv-panel: #151417; --wx-hover: rgba(255,255,255,.05); --wx-field: #0B0B0D; --iv-field: #0B0B0D;
+  --wx-accent: #5B63D3; --wx-accent-solid: #4B52BF; --wx-accent-soft: rgba(91,99,211,.14);
+  --wx-amber: #5B63D3; --wx-amber-hi: #A5ABF5; --wx-amber-soft: rgba(91,99,211,.14);
+  --iv-amber: #5B63D3; --iv-amber-hi: #A5ABF5; --iv-amber-ink: #FFFFFF; --iv-amber-soft: rgba(91,99,211,.14);
+  --wr-amber: #A5ABF5; --wr-sage: #6FCF97; --wr-blue: #A5ABF5;
+  --wx-ink: #F4F5FA; --wx-ink-2: #C3C9DA; --wx-ink-3: #939DB8; --iv-ink: #F4F5FA; --iv-ink-2: #C3C9DA; --iv-ink-3: #939DB8;
+  --wx-line: rgba(255,255,255,.18); --wx-line-2: rgba(255,255,255,.30); --iv-line: rgba(255,255,255,.18); --iv-line-2: rgba(255,255,255,.30);
+  --wx-panel: #11121C; --iv-panel: #11121C; --wx-hover: rgba(255,255,255,.05); --wx-field: #0D0E18; --iv-field: #0D0E18;
   --wx-serif: Inter, system-ui, sans-serif; --iv-serif: Inter, system-ui, sans-serif; --wr-serif: Inter, system-ui, sans-serif; --hm-serif: Inter, system-ui, sans-serif;
-  --wx-mono: Inter, system-ui, sans-serif; --iv-mono: Inter, system-ui, sans-serif;
+  --wx-mono: "Geist Mono", ui-monospace, monospace; --iv-mono: "Geist Mono", ui-monospace, monospace;
 }
 
 /* tabs (Streamlit's role="tab") and pill/segmented controls: one blue accent */
@@ -146,8 +146,16 @@
 @P [role="tab"]:hover, @P [role="tab"]:hover * { color: var(--pr-text) !important; -webkit-text-fill-color: var(--pr-text) !important; }
 @P [data-testid="stButtonGroup"] button { border-radius: 8px !important; border: 1px solid var(--pr-line) !important; background: transparent !important; box-shadow: none !important; }
 @P [data-testid="stButtonGroup"] button, @P [data-testid="stButtonGroup"] button * { color: var(--pr-text-2) !important; -webkit-text-fill-color: var(--pr-text-2) !important; font-size: 13.5px !important; font-weight: 500 !important; letter-spacing: 0 !important; text-transform: none !important; }
-@P [data-testid="stButtonGroup"] button[aria-checked="true"], @P [data-testid="stButtonGroup"] button[aria-pressed="true"], @P [data-testid="stButtonGroup"] button[aria-selected="true"] { background: rgba(232,176,75,.16) !important; border-color: var(--pr-accent) !important; }
+@P [data-testid="stButtonGroup"] button[aria-checked="true"], @P [data-testid="stButtonGroup"] button[aria-pressed="true"], @P [data-testid="stButtonGroup"] button[aria-selected="true"] { background: rgba(91,99,211,.16) !important; border-color: var(--pr-accent) !important; }
 @P [data-testid="stButtonGroup"] button[aria-checked="true"] *, @P [data-testid="stButtonGroup"] button[aria-pressed="true"] *, @P [data-testid="stButtonGroup"] button[aria-selected="true"] * { color: #fff !important; -webkit-text-fill-color: #fff !important; font-weight: 600 !important; }
 /* small uppercase step labels ("STEP 1A · CONTEXT") become quiet sentence-case labels */
 @P :is([class*="wx-step"], [class*="wx-kicker"], [class*="wx-cap"], [class*="iv-cap"], [class*="iv-kicker"]) { letter-spacing: 0 !important; text-transform: none !important; font-family: var(--pr-font) !important; }
 @P [data-baseweb="select"] > div, @P [data-baseweb="select"] > div > div, @P [data-baseweb="select"] input { background: var(--pr-inset) !important; background-color: var(--pr-inset) !important; }
+
+/* page sheets (what-if, root cause) colour their selected tabs and segmented controls with hard-coded amber at high specificity */
+html body @P .stMain [role="tab"][aria-selected="true"], html body @P .stMain [role="tab"][aria-selected="true"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }
+html body @P .stMain [role="tab"][aria-selected="true"] { background: transparent !important; box-shadow: inset 0 -2px 0 #5B63D3 !important; }
+html body @P .stMain button[role="radio"] { border-radius: 999px !important; border: 1px solid var(--pr-line-2) !important; background: transparent !important; }
+html body @P .stMain button[role="radio"] * { color: var(--pr-text-2) !important; -webkit-text-fill-color: var(--pr-text-2) !important; }
+html body @P .stMain button[role="radio"][aria-checked="true"] { background: rgba(91,99,211,.18) !important; border-color: #5B63D3 !important; }
+html body @P .stMain button[role="radio"][aria-checked="true"] * { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; font-weight: 600 !important; }

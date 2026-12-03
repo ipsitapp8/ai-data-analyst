@@ -38,9 +38,9 @@ ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 # Chart data gets real, distinct color even though the UI chrome around it
 # stays flat and neutral -- that split is normal (Excel, Grafana, Tableau all
 # do it): plain chrome, legible/vivid data encoding.
-CHART_COLORWAY = ["#a78bfa", "#f472b6", "#7dd3fc", "#fbbf24", "#6d5efc", "#4ade80"]
-ACCENT = "#E8B04B"      # gold -- the one interactive/brand UI color on the black-and-gold skin
-ACCENT_2 = "#F3D08A"    # pale gold -- in-progress/secondary state
+CHART_COLORWAY = ["#7A82F0", "#4CC9F0", "#F4B942", "#EF6F6C", "#5FD0A0", "#B58CF0"]
+ACCENT = "#5B63D3"      # indigo -- the one interactive/brand UI color
+ACCENT_2 = "#A5ABF5"    # light indigo -- in-progress/secondary state
 
 BASE_CSS = """
 <style>
@@ -505,7 +505,7 @@ DASHBOARD_PALETTE: dict[str, str] = {
 # palette is this same list (a test keeps the two in step).
 DASHBOARD_COLORWAY = list(DASHBOARD_PALETTE.values())
 # The Dashboards page draws its data in this calmer business palette (blue first); see style/dashboard_pro.css.
-DASHBOARD_PRO_COLORWAY = ["#E8B04B", "#F3D08A", "#B9822E", "#7C9CC4", "#D96C4B", "#6FCF97"]
+DASHBOARD_PRO_COLORWAY = ["#7A82F0", "#4CC9F0", "#F4B942", "#EF6F6C", "#5FD0A0", "#B58CF0"]
 DASHBOARD_TOKENS: dict[str, str] = {
     "--bg-page": "#0B0820",
     "--bg-card": "#1B1347",
@@ -729,7 +729,7 @@ def html(markup: str) -> None:
 _FONTS_LINK = (
     '<link rel="preconnect" href="https://fonts.googleapis.com">'
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Poppins:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500'
+    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Poppins:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500&family=Geist+Mono:wght@400;500'
     '&display=swap" rel="stylesheet">'
 )
 
@@ -859,7 +859,7 @@ def page_setup(title: str, sidebar: bool = True, public: bool = False) -> None:
     require_login()
     _consume_invite_param()
     _ensure_active_team()
-    inject_base_css(product=title != "Home")
+    inject_base_css()
     _require_team_onboarding()
     if not sidebar:
         st.markdown(
@@ -1740,11 +1740,11 @@ _INTRO_CSS = """<style>
 .pi summary::-webkit-details-marker { display: none; }
 .pi summary::before { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; margin-right: 2px; }
 .pi details[open] summary::before { transform: rotate(45deg); }
-.pi summary:hover { color: #f3b24f; }
+.pi summary:hover { color: #A5ABF5; }
 .pi .pi-steps { display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); gap: 0 28px; margin: 10px 0 0; padding: 16px 0 0; border-top: 1px solid rgba(242,239,231,.10); list-style: none; counter-reset: pi; }
 @media (max-width: 760px) { .pi .pi-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .pi .pi-steps li { counter-increment: pi; font: 400 14px/1.55 "Inter", system-ui, sans-serif; color: #b4b0c6; padding: 0 0 14px; }
-.pi .pi-steps li::before { content: counter(pi, decimal-leading-zero); display: block; font: 500 12px/1 "JetBrains Mono", ui-monospace, Consolas, monospace; color: #f3b24f; margin-bottom: 8px; letter-spacing: .04em; }
+.pi .pi-steps li::before { content: counter(pi, decimal-leading-zero); display: block; font: 500 12px/1 "JetBrains Mono", ui-monospace, Consolas, monospace; color: #A5ABF5; margin-bottom: 8px; letter-spacing: .04em; }
 .pi .pi-note { margin: 2px 0 0; font: 400 13px/1.55 "Inter", system-ui, sans-serif; color: #8c88a3; }
 </style>"""
 

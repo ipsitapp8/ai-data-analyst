@@ -999,7 +999,7 @@ def test_the_dashboard_look_is_applied_on_the_dashboard_page_only(api, ws):
     assert declared.startswith("<style>.stMain,") and ":root" not in sheet, "tokens are set on the main area, never globally"
     assert "stSidebar" not in sheet, "the sidebar keeps the base look"
     assert all(f"{name}: {value};" in declared for name, value in theme.DASHBOARD_TOKENS.items())
-    assert theme.ACCENT == "#E8B04B" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
+    assert theme.ACCENT == "#5B63D3" and "--accent: #250e2c" in theme.BASE_CSS, "the base token block is untouched; indigo.css overrides it"
 
 
 def test_the_dashboard_shows_whatever_the_analysis_produced(api, ws):
@@ -1066,7 +1066,7 @@ def test_restyling_in_chart_studio_keeps_the_user_s_palette(api, ws):
     assert (colour if isinstance(colour, str) else colour[0]) == cs.rgba(first, cs.DEFAULT_STYLE["opacity"])
     saved = api.get(f"/api/questions/{out['question_id']}/dashboard", headers=ws["h"]).json()["view_overrides"]
     assert [v["chart_type"] for v in saved.values()] == ["hbar"], "the choice is saved for the team as before"
-    assert theme.CHART_COLORWAY[0] == "#a78bfa", "other pages' chart colours are the indigo-skin violet"
+    assert theme.CHART_COLORWAY[0] == "#7A82F0", "other pages' chart colours are the product indigo"
 
 
 def test_chart_helpers_keep_their_default_colours_unless_given_a_colorway():
