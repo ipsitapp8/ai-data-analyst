@@ -19,6 +19,10 @@ from app.database import SessionLocal
 from app.models import ExecutionLog, Investigation, Plan, Question
 
 
+import logging
+logger = logging.getLogger(__name__)
+
+
 def _record_step(question_id: int, description: str, goal: str, code: str, result: dict, formula: str,
                  data_slice: dict,
                  reasoning: str = "Answered by the deterministic engine; no model call was needed.") -> int:
@@ -196,6 +200,10 @@ def investigate_node(state: AgentState) -> dict:
     except (me.FormulaError, OSError) as e:
         _save_investigation(investigation_id, {"error": str(e)}, "failed")
         return {"failed": True, "failure_reason": f"The investigation could not run: {e}"}
+    except Exception as e:          # an unexpected failure on this dataset: say which, instead of a bare "internal error"
+        logger.exception("root cause investigation failed for question %s", question_id)
+        _save_investigation(investigation_id, {"error": f"{type(e).__name__}: {e}"}, "failed")
+        return {"failed": True, "failure_reason": f"The investigation could not run on this data ({type(e).__name__}: {e})."}
 
     totals, label = report.get("totals") or {}, report["metric"]["label"]
     kpis: list[dict] = []

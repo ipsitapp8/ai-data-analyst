@@ -458,6 +458,8 @@ def _build_bucket_series(df: pd.DataFrame, ctx: AnalysisContext, formula: me.For
     scoped = period_frame(df, ctx, "all", filters)
     when = pd.to_datetime(scoped[ctx.time_column], errors="coerce")
     scoped, when = scoped[when.notna()], when[when.notna()]
+    if when.empty:       # a segment with no dated rows has no series; callers treat OpError as "not available here"
+        raise OpError("No rows with a valid date in this part of the data, so there is no series to measure.")
     first, last = when.min(), when.max()
     if ctx.stamp_months:                        # the last record covers its whole month (or quarter, or year)
         last = last.normalize() + pd.DateOffset(months=ctx.stamp_months) - pd.Timedelta(days=1)
