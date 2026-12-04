@@ -303,6 +303,10 @@ def _coerce_like(series: pd.Series, value: Any) -> Any:
     return str(value)
 
 
+# How a blank cell is named when it is a segment of its own (a group-by key, or the word a person types).
+_MISSING_LABELS = {"None", "nan", "NaN", "<NA>", "null", "NULL", "(blank)"}
+
+
 def apply_filters(df: pd.DataFrame, filters: list[dict] | None) -> pd.DataFrame:
     filters = normalize_filters(filters, list(df.columns))
     mask = pd.Series(True, index=df.index)
@@ -310,6 +314,10 @@ def apply_filters(df: pd.DataFrame, filters: list[dict] | None) -> pd.DataFrame:
         s, op, v = df[f["column"]], f["op"], f["value"]
         textual = not (pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s))
         cmp = s.astype(str) if textual else s
+        if op in ("==", "!=") and textual and str(v) in _MISSING_LABELS and s.isna().any() and not (cmp == str(v)).any():
+            # a blank cell is shown as the segment "None"; the label has to select the blanks, which no text equals
+            mask &= s.isna() if op == "==" else s.notna()
+            continue
         if op == "==":
             m = cmp == _coerce_like(s, v)
         elif op == "!=":

@@ -18,3 +18,11 @@ def test_a_segment_without_dated_rows_is_reported_not_a_crash():
     nothing = [{"column": "region", "op": "=", "value": "no such region"}]
     with pytest.raises(ops.OpError):
         ops.bucket_series(df, ctx, ctx.formula, nothing)
+
+
+def test_the_segment_named_none_selects_the_blank_cells():
+    """A column such as coupon_code is blank for most orders; the segment is shown as 'None' and has to select them."""
+    df = pd.DataFrame({"coupon": ["A", np.nan, "B", np.nan], "x": [1, 2, 3, 4]})
+    assert len(me.apply_filters(df, [{"column": "coupon", "op": "==", "value": "None"}])) == 2
+    assert len(me.apply_filters(df, [{"column": "coupon", "op": "!=", "value": "None"}])) == 2
+    assert len(me.apply_filters(df, [{"column": "coupon", "op": "==", "value": "A"}])) == 1
